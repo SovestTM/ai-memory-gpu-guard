@@ -84,13 +84,17 @@ def ensure_running(wait_seconds: float = 7.0) -> bool:
         if pythonw.is_file():
             exe = pythonw
         flags = 0
+        launch = {}
         if os.name == "nt":
             flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            launch["startupinfo"] = subprocess.STARTUPINFO()
+            launch["startupinfo"].dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            launch["startupinfo"].wShowWindow = 0  # SW_HIDE
         try:
             subprocess.Popen(
                 [str(exe), str(script), "--runtime-dir", str(runtime_dir())],
                 cwd=str(script.parent), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                close_fds=True, creationflags=flags,
+                close_fds=True, creationflags=flags, **launch,
             )
         except OSError:
             return False

@@ -165,6 +165,14 @@ class ArbiterStateTests(unittest.TestCase):
         self.assertEqual(self.a.monitor, "degraded")
         self.assertIn("counter unavailable", self.a.last_error)
 
+    def test_helper_processes_are_headless_on_windows(self):
+        if os.name != "nt":
+            self.skipTest("Windows-specific launch flags")
+        kwargs = daemon.hidden_process_kwargs()
+        self.assertTrue(kwargs["creationflags"] & daemon.CREATE_NO_WINDOW)
+        self.assertTrue(kwargs["startupinfo"].dwFlags & daemon.subprocess.STARTF_USESHOWWINDOW)
+        self.assertEqual(kwargs["startupinfo"].wShowWindow, 0)  # SW_HIDE
+
 
 if __name__ == "__main__":
     unittest.main()

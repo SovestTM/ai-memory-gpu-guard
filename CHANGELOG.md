@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.0.3 — 2026-12-27
+
+- Headless hardening: PowerShell, taskkill and other helper processes now use
+  both `CREATE_NO_WINDOW` and `STARTF_USESHOWWINDOW`/`SW_HIDE`; the public
+  client's detached autostart also hides its `pythonw.exe` window explicitly.
+- The GPU monitor receives its parent PID, checks it every sample, and is
+  assigned to a Windows Job Object with `KILL_ON_JOB_CLOSE`. It exits with the
+  daemon even after a forced restart, so hidden orphan monitor processes no
+  longer accumulate. Graceful daemon shutdown now terminates and joins its
+  monitor explicitly.
+- Verified on Windows 11: after force-killing the daemon, its monitor vanished
+  immediately; a task-managed restart returns `2.0.3` healthy with exactly one
+  monitor. Core model-eviction logic is unchanged from 2.0.1/2.0.2.
+
 ## 2.0.2 — 2026-12-27
 
 - Compatibility metadata release for the AI-Memory DSH integration updated for

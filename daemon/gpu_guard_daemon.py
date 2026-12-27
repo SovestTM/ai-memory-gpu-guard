@@ -25,12 +25,75 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.0.2"
+VERSION = "2.0.3"
 DEFAULT_PORT = 49317
 MODULE_DIR = Path(__file__).resolve().parent
 MONITOR_SCRIPT = MODULE_DIR.parent / "monitor.ps1"
 JAN_TRAY_SCRIPT = MODULE_DIR / "jan_tray_quit.ps1"
 CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+
+
+def hidden_process_kwargs() -> dict[str, Any]:
+    """Keep every helper process headless and unable to pull focus to desktop."""
+    if os.name != "nt":
+        return {}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = 0  # SW_HIDE
+    return {"startupinfo": startupinfo, "creationflags": CREATE_NO_WINDOW}
+
+
+class _JobBasicLimits(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
+        ("LimitFlags", ctypes.c_ulong), ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", ctypes.c_ulong),
+        ("Affinity", ctypes.c_size_t), ("PriorityClass", ctypes.c_ulong), ("SchedulingClass", ctypes.c_ulong),
+    ]
+
+
+class _JobIoCounters(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_ulonglong) for name in (
+        "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+        "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+
+class _JobExtendedLimits(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JobBasicLimits), ("IoInfo", _JobIoCounters),
+        ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+def create_kill_on_close_job() -> int | None:
+    """Return a Windows Job handle whose monitor children die with this daemon."""
+    if os.name != "nt":
+        return None
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+    kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+    kernel32.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+    kernel32.SetInformationJobObject.restype = ctypes.c_int
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    limits = _JobExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel32.SetInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle(job)
+        return None
+    return int(job)
+
+
+def assign_process_to_job(job: int | None, process: subprocess.Popen) -> bool:
+    if os.name != "nt" or not job:
+        return False
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+    return bool(kernel32.AssignProcessToJobObject(job, int(process._handle)))
 
 DEFAULT_EXCLUDED_NAMES = [
     "dwm.exe", "explorer.exe", "csrss.exe", "fontdrvhost.exe", "winlogon.exe",
@@ -218,7 +281,7 @@ def terminate_tree(pid: int) -> tuple[bool, str]:
     try:
         proc = subprocess.run(
             ["taskkill.exe", "/PID", str(pid), "/T", "/F"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, creationflags=CREATE_NO_WINDOW,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8, **hidden_process_kwargs(),
         )
         if pid_alive(pid):
             return False, (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:300]
@@ -722,7 +785,7 @@ def close_jan_app(pid: int, graceful_timeout_ms: int = 6000) -> dict[str, Any]:
                 ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                  "-File", str(script), "-JanPid", str(pid), "-TimeoutMs", "7000"],
                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=max(4.0, graceful_timeout_ms / 1000), creationflags=CREATE_NO_WINDOW,
+                timeout=max(4.0, graceful_timeout_ms / 1000), **hidden_process_kwargs(),
             )
             lines = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip()]
             result = json.loads(lines[-1]) if lines else {}
@@ -754,6 +817,23 @@ class MonitorThread(threading.Thread):
         super().__init__(name="gpu-guard-monitor", daemon=True)
         self.arbiter = arbiter
         self.stop_event = threading.Event()
+        self.child = None
+        self.job = create_kill_on_close_job()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        child = self.child
+        if child is not None and child.poll() is None:
+            try:
+                child.terminate()
+            except OSError:
+                pass
+        if self.job and os.name == "nt":
+            try:
+                ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(self.job))
+            except Exception:
+                pass
+            self.job = None
 
     def run(self) -> None:
         arb = self.arbiter
@@ -762,11 +842,15 @@ class MonitorThread(threading.Thread):
                 arb.monitor = "disabled"
                 self.stop_event.wait(1)
                 continue
-            cmd = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                   "-File", str(MONITOR_SCRIPT), "-IntervalMs", str(arb.config["pollIntervalMs"])]
+            cmd = ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
+                   "-ExecutionPolicy", "Bypass", "-File", str(MONITOR_SCRIPT),
+                   "-IntervalMs", str(arb.config["pollIntervalMs"]), "-ParentPid", str(os.getpid())]
             try:
                 child = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
-                                         errors="replace", creationflags=CREATE_NO_WINDOW)
+                                         errors="replace", **hidden_process_kwargs())
+                self.child = child
+                if self.job and not assign_process_to_job(self.job, child):
+                    arb.runtime.log("[monitor] warning: Job Object assignment failed; PID watchdog remains active")
             except Exception as exc:
                 arb.monitor = "unavailable"
                 arb.last_error = error_text(exc)
@@ -798,6 +882,8 @@ class MonitorThread(threading.Thread):
                         child.terminate()
                     except OSError:
                         pass
+                if self.child is child:
+                    self.child = None
             if not self.stop_event.is_set():
                 arb.monitor = "restarting"
                 arb.runtime.log("[monitor] exited; restarting")
@@ -913,7 +999,8 @@ def main() -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        monitor.stop_event.set()
+        monitor.stop()
+        monitor.join(timeout=3)
         server.server_close()
         try:
             if arbiter.runtime.endpoint_path.exists():

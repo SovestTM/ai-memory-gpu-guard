@@ -1,11 +1,24 @@
-param([int]$IntervalMs = 2000)
+param([int]$IntervalMs = 2000, [int]$ParentPid = 0)
 
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [Console]::OutputEncoding = $utf8
 $interval = [Math]::Max(500, $IntervalMs)
 
+function Test-ParentAlive {
+  if ($ParentPid -le 0) { return $true }
+  try {
+    $null = [System.Diagnostics.Process]::GetProcessById($ParentPid)
+    return $true
+  } catch {
+    return $false
+  }
+}
+
 while ($true) {
+  # Never outlive an arbiter which was force-restarted: orphaned monitor
+  # processes would keep polling WMI forever.
+  if (-not (Test-ParentAlive)) { break }
   $timestamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
   try {
     $processes = @{}
