@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.2 — 2026-12-27
+
+- Compatibility metadata release for the AI-Memory DSH integration updated for
+  DSH 0.4.0-rc.1 (`engines.dsh` and synchronized version in manifest/bridge).
+- Standalone arbiter behavior, protocol and configuration are unchanged from
+  2.0.1; the public core only receives the synchronized version number and
+  documentation notes.
+
 ## 2.0.1 — 2026-12-22
 
 - Eviction is published immediately and slow application teardown runs in a

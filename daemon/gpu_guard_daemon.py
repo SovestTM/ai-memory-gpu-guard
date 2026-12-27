@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 DEFAULT_PORT = 49317
 MODULE_DIR = Path(__file__).resolve().parent
 MONITOR_SCRIPT = MODULE_DIR.parent / "monitor.ps1"
