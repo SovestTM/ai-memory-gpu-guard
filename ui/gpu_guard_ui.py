@@ -538,7 +538,7 @@ class GpuGuardApp:
     # ── window geometry ──
     def _setup_window(self) -> None:
         root = self.root
-        root.title("GPU Guard — AI-Memory")
+        root.title("GPU Guard")
         root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW", self.hide_window)
         root.minsize(1040, 700)
@@ -573,7 +573,6 @@ class GpuGuardApp:
         titles = tk.Frame(brand, bg=SIDEBAR)
         titles.pack(side="left", padx=(10, 0))
         tk.Label(titles, text="GPU Guard", font=self.fonts["brand"], fg=TEXT, bg=SIDEBAR).pack(anchor="w")
-        tk.Label(titles, text="AI-MEMORY", font=(FONT, 8, "bold"), fg=SUBTLE, bg=SIDEBAR).pack(anchor="w", pady=(1, 0))
         tk.Frame(self.sidebar, bg=BORDER, height=1).pack(fill="x", padx=22, pady=(18, 16))
         self.nav_items: dict[str, tk.Button] = {}
         self.nav_bars: dict[str, tk.Frame] = {}
