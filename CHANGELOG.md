@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — 2026-12-27
+## 2.1.1 — 2026-12-27
 
 - Added a VRAM breakdown page: per-process dedicated memory is aggregated by PID in
   the daemon snapshot, shown with roles (tracked application, AI model, system, other),

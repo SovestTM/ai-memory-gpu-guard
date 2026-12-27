@@ -56,7 +56,7 @@ def git_update_state(root: Path) -> dict:
         branch = branch_proc.stdout.strip()
         if branch != "main":
             return {"allowed": False, "reason": f"текущая ветка {branch} не main", "branch": branch}
-        status_proc = _git(root, ["status", "--porcelain"])
+        status_proc = _git(root, ["status", "--porcelain", "--untracked-files=no"])
         if status_proc.returncode != 0:
             return {"allowed": False, "reason": "не удалось проверить состояние git", "branch": branch}
         if status_proc.stdout.strip():
