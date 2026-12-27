@@ -152,7 +152,7 @@ flowchart LR
 Распознаётся **рантайм**, а не конкретный файл модели. Новые модели внутри знакомого движка не требуют настройки.
 
 - Исполняемые файлы: `jan-llama-worker.exe`, `llama-server.exe`, `llama-cli.exe`, `ollama_llama_server.exe`, `whisper-server.exe`, `whisper-cli.exe`, `koboldcpp.exe`, `text-generation-launcher.exe`, `sdcpp.exe`, `comfyui.exe`.
-- Python/Node/uv‑процессы по командной строке: `faster-whisper`/`WhisperModel`, DSH voice worker (`--role whisper`), `llama_cpp`, vLLM, Transformers, PyTorch CUDA, Diffusers/Stable Diffusion/ComfyUI, ONNX Runtime/TensorRT, Text Generation Inference/KoboldCpp.
+- Python/Node/uv‑процессы по командной строке: `faster-whisper`/`WhisperModel`, DSH voice worker (`--role whisper`), `llama_cpp`, vLLM, Transformers, PyTorch CUDA/ROCm, Diffusers/Stable Diffusion/ComfyUI, ONNX Runtime CUDA/TensorRT/DirectML (`DmlExecutionProvider`), Vulkan/ggml-vulkan, Text Generation Inference/KoboldCpp.
 - CPU‑воркер Silero TTS намеренно исключён из автообнаружения.
 
 Найденные модели видны в поле `discoveredModels` статуса. Явно распознанный ИИ‑рантайм не считается игрой и не вызывает удержание на самого себя.
@@ -260,7 +260,7 @@ python .\daemon\gpu_guard_daemon.py --runtime-dir "$env:LOCALAPPDATA\GpuGuard" -
   90 событий, Контроль — 39, Ошибки — 0, поиск `whisper` — 26; порядок всех 90
   событий переключается кнопкой. Карточка «О программе» открывается и закрывается
   кликом мимо, крестиком или Esc.
-- **Набор тестов:** 14 Python‑тестов ядра (включая сохранение настроек GUI и
+- **Набор тестов:** 15 Python‑тестов ядра (включая сохранение настроек GUI и
   перекрытие ими defaults моста) + 14 тестов помощников интерфейса и обновлений; в полной
   AI‑Memory дополнительно 22 JS‑теста интеграций. Запуск:
   `python .\tests\test_arbiter.py` и `python .\tests\test_ui.py`.
@@ -271,8 +271,9 @@ python .\daemon\gpu_guard_daemon.py --runtime-dir "$env:LOCALAPPDATA\GpuGuard" -
 - Jan управляется через штатное меню трея. Это зависит от версии Jan и рабочего стола. Под полноэкранной игрой меню обычно недоступно, поэтому срабатывает аварийное завершение. При этом незавершённый ответ и свежий KV‑кэш Jan могут не сохраниться. После аварийного закрытия автоматический перезапуск намеренно пропускается, чтобы запоздавшие события интерфейса не закрыли новое окно; Jan возвращается при следующем запросе.
 - Для неизвестного рантайма без API выгрузки арбитр может только завершить его процесс; состояние такого воркера не сохраняется.
 - Автообнаружение и порог 384 МиБ — эвристика. Настройте `watchNames` / `excludeNames`, если ваша игра или фоновое приложение ведёт себя иначе.
+- **AMD:** мониторинг опирается на общие счётчики Windows (WDDM), а не на NVIDIA API; добавлены признаки DirectML, ROCm/HIP и Vulkan. На реальной Radeon проект пока не проверялся. На APU и встроенной графике `DedicatedUsage` может быть 0 или маленьким, потому что модель использует общую память — такой учёт требует отдельной доработки.
 - Арбитр координирует сотрудничающие приложения. Он не является драйвером, гипервизором или механизмом защиты от вредоносного кода и не может помешать произвольной программе запустить CUDA в обход API.
-- Никакой телеметрии и сетевых запросов: только loopback и локальные файлы состояния.
+- Телеметрии нет. Основная работа идёт через loopback и локальные файлы состояния; проверка обновлений обращается только к `api.github.com`, а ссылка в «О программе» открывается в браузере по клику.
 
 ## Структура репозитория
 

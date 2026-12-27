@@ -19,6 +19,9 @@
   restart helper restarts registered daemon/UI tasks and reopens the window.
 - Manual window launch now waits for the Tk event loop before revealing the fully
   rendered dashboard, avoiding a blank black Tk window flash.
+- Auto-discovery now recognizes AMD-oriented runtime markers: DirectML
+  (`DmlExecutionProvider` / `onnxruntime-directml`), ROCm/HIP command-line markers
+  and Vulkan / `ggml-vulkan` inference. The PyTorch label now says CUDA / ROCm.
 
 ## 2.1.0 — 2026-12-27
 

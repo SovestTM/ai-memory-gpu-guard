@@ -151,9 +151,11 @@ _COMMAND_SIGNATURES: list[tuple[str, str, re.Pattern[str]]] = [
     ("llama.cpp", "llama.cpp (Python)", re.compile(r"llama_cpp|llama-server|llama\.cpp", re.I)),
     ("vLLM", "vLLM", re.compile(r"\bvllm\b", re.I)),
     ("transformers", "Transformers (PyTorch)", re.compile(r"AutoModelForCausalLM|AutoModelForSpeechSeq2Seq|from\s+transformers\s+import|transformers\.pipeline", re.I)),
-    ("torch-cuda", "PyTorch CUDA inference", re.compile(r"torch\.cuda|\.to\(\s*['\"]cuda|device\s*=\s*['\"]cuda|device_map\s*=\s*['\"]auto", re.I)),
+    ("torch-cuda", "PyTorch GPU inference (CUDA / ROCm)", re.compile(r"torch\.cuda|\.to\(\s*['\"]cuda|device\s*=\s*['\"]cuda|device_map\s*=\s*['\"]auto", re.I)),
     ("diffusers", "Diffusers / Stable Diffusion", re.compile(r"diffusers|stable-diffusion-webui|ComfyUI|sd-webui|fooocus", re.I)),
-    ("onnx-cuda", "ONNX Runtime / TensorRT CUDA", re.compile(r"CUDAExecutionProvider|TensorRT", re.I)),
+    ("onnx-cuda", "ONNX Runtime / TensorRT (CUDA)", re.compile(r"CUDAExecutionProvider|TensorRT", re.I)),
+    ("onnx-directml", "ONNX Runtime / DirectML", re.compile(r"DmlExecutionProvider|DirectML|onnxruntime[-_]directml", re.I)),
+    ("vulkan-rocm", "Vulkan / ROCm inference", re.compile(r"ggml[-_]vulkan|ggml_vk|\bvulkan\b|rocm|rocblas|hipblas|hipblaslt|\bhip\b", re.I)),
     ("text-generation", "text-generation / KoboldCpp", re.compile(r"text[_-]generation|KoboldCpp|oobabooga", re.I)),
 ]
 

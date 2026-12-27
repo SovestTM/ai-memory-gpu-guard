@@ -44,6 +44,19 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(daemon.classify_ai_process(proc(15, "llama-server.exe", 2000))["adapter"], "llama.cpp")
         self.assertEqual(daemon.classify_ai_process(proc(16, "python.exe", 2000, command="python -m vllm.entrypoints.openai.api_server --model anything"))["adapter"], "vLLM")
 
+    def test_amd_runtime_markers_are_recognized(self):
+        directml = daemon.classify_ai_process(proc(20, "python.exe", 2000,
+            command="python -c \"import onnxruntime as ort; ort.InferenceSession('m.onnx', providers=['DmlExecutionProvider'])\""))
+        self.assertEqual(directml["adapter"], "onnx-directml")
+        self.assertEqual(directml["confidence"], "command")
+        rocm = daemon.classify_ai_process(proc(21, "python.exe", 2000, command="python runner.py --backend rocm --model x"))
+        self.assertEqual(rocm["adapter"], "vulkan-rocm")
+        vulkan = daemon.classify_ai_process(proc(22, "python.exe", 2000, command="python llama_vulkan.py --device vulkan"))
+        self.assertEqual(vulkan["adapter"], "vulkan-rocm")
+        ggml = daemon.classify_ai_process(proc(23, "python.exe", 2000, command="python -c \"import ggml_vulkan; ggml_vulkan.run()\""))
+        self.assertEqual(ggml["adapter"], "vulkan-rocm")
+        self.assertIn("ROCm", daemon.classify_ai_process(proc(24, "python.exe", 2000, command="python -c \"import torch; torch.cuda.is_available()\""))["label"])
+
     def test_gpu_process_counters_are_aggregated_by_pid(self):
         rows = [
             proc(100, "game.exe", 1500),
