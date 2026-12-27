@@ -8,6 +8,9 @@
   Windows double-counts shared window surfaces there.
 - All VRAM table columns sort on heading click with ▲/▼ indicators; sorting survives
   live snapshot updates. Overview metric cards now open their matching pages.
+- VRAM page can terminate a selected process (and its child tree) after a dark
+  confirmation dialog. Selected PID survives live table refreshes; system processes
+  and GPU Guard's own UI/daemon PIDs are protected from termination.
 - Models and leases are separate pages with separate navigation entries.
 - Settings gained an Updates block: persisted Auto-update toggle (startup + every 6
   hours), manual "Проверить обновления" and "Установить обновление". Updates come from

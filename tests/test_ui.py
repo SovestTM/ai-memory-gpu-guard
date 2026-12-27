@@ -115,6 +115,14 @@ class UiHelperTests(unittest.TestCase):
         self.assertTrue(updater.version_is_newer("v2.2.0-rc.1", "2.1.9"))
         self.assertFalse(updater.version_is_newer("v2.1.0", "2.1.0"))
 
+    def test_vram_kill_protection(self):
+        good = {"pid": 123, "name": "game.exe", "tag": "other", "dedicatedMiB": 100.0}
+        system = {"pid": 4, "name": "System", "tag": "system", "dedicatedMiB": 20.0}
+        self.assertEqual(ui.vram_kill_block_reason(good, {999}), "")
+        self.assertIn("Системный", ui.vram_kill_block_reason(system, {999}))
+        self.assertIn("GPU Guard", ui.vram_kill_block_reason(good, {123}))
+        self.assertEqual(ui.vram_kill_block_reason(None, set()), "")
+
     def test_update_check_reports_available_release(self):
         release = {"tag": "v2.2.0", "version": "2.2.0", "name": "GPU Guard 2.2.0", "url": "https://example.invalid/release", "published_at": "2026-12-27T10:00:00Z"}
         state = {"allowed": True, "reason": "", "branch": "main"}

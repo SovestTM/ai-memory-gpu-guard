@@ -595,6 +595,20 @@ def sort_vram_rows(rows: list[dict], column: str = "memory", descending: bool = 
     return sorted(rows, key=key, reverse=descending)
 
 
+def vram_kill_block_reason(row: dict | None, protected_pids: set[int]) -> str:
+    if not row:
+        return ""
+    if row.get("tag") == "system":
+        return "Системный процесс защищён"
+    try:
+        pid = int(row.get("pid") or 0)
+    except (TypeError, ValueError):
+        return "Некорректный PID"
+    if pid in protected_pids:
+        return "Процесс GPU Guard защищён"
+    return ""
+
+
 class GpuGuardApp:
     def __init__(self, root: tk.Tk, tray: NativeTray | None, minimized: bool = False, initial_page: str = "overview", show_event: int | None = None):
         self.root = root
@@ -614,6 +628,10 @@ class GpuGuardApp:
         self.journal_newest_first = False
         self.vram_sort_column = "memory"
         self.vram_sort_desc = True
+        self.vram_selected_pid: int | None = None
+        self.vram_rows_by_pid: dict[int, dict] = {}
+        self.vram_item_by_pid: dict[int, str] = {}
+        self.vram_kill_popup = None
         self.current_page = "overview"
         self.settings_initialized = False
         self.settings_dirty = False
@@ -883,8 +901,13 @@ class GpuGuardApp:
         table_head = tk.Frame(table, bg=CARD)
         table_head.pack(fill="x", padx=20, pady=(15, 8))
         tk.Label(table_head, text="Процессы в видеопамяти", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(side="left")
+        self.vram_action_hint = tk.Label(table_head, text="", font=self.fonts["small"], fg=SUBTLE, bg=CARD)
+        self.vram_action_hint.pack(side="left", padx=(14, 0))
+        self.vram_kill_button = self._button(table_head, "Завершить процесс", self._confirm_vram_kill, primary=False)
+        self.vram_kill_button.pack(side="right")
+        self.vram_kill_button.configure(state="disabled")
         self.vram_count = tk.Label(table_head, text="", font=self.fonts["small"], fg=SUBTLE, bg=CARD)
-        self.vram_count.pack(side="right")
+        self.vram_count.pack(side="right", padx=(0, 12))
         wrap = tk.Frame(table, bg=CARD)
         wrap.pack(fill="both", expand=True, padx=16, pady=(0, 14))
         style = ttk.Style(self.root)
@@ -914,6 +937,7 @@ class GpuGuardApp:
         self.vram_tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.vram_tree.pack(side="left", fill="both", expand=True)
+        self.vram_tree.bind("<<TreeviewSelect>>", self._on_vram_select)
         self._paint_vram_headings()
 
     def _build_models(self, page: tk.Frame) -> None:
@@ -1105,6 +1129,8 @@ class GpuGuardApp:
                 elif kind == "update_install":
                     self.update_installing = False
                     self._handle_update_install(item[1])
+                elif kind == "vram_kill":
+                    self._handle_vram_kill(item[1])
         except queue.Empty:
             pass
         if self.running:
@@ -1394,6 +1420,7 @@ class GpuGuardApp:
 
     def hide_window(self) -> None:
         self._close_about()
+        self._close_vram_kill_popup()
         self.root.withdraw()
         if self.tray:
             self.tray.notify("GPU Guard продолжает работать", "Арбитр остаётся в трее. Кликни по значку, чтобы открыть окно.")
@@ -1649,12 +1676,16 @@ class GpuGuardApp:
     def _render_vram(self, snap: dict | None) -> None:
         for item in self.vram_tree.get_children():
             self.vram_tree.delete(item)
+        self.vram_rows_by_pid = {}
+        self.vram_item_by_pid = {}
         self._paint_vram_headings()
         if snap is None:
             for label in self.vram_values.values():
                 label.configure(text="—")
             self.vram_updated.configure(text="")
             self.vram_count.configure(text="нет связи с арбитром")
+            self.vram_selected_pid = None
+            self._update_vram_kill_button()
             return
         total = snap.get("gpuDedicatedMiB")
         tracked = snap.get("tracked") or []
@@ -1693,10 +1724,20 @@ class GpuGuardApp:
         if not rows:
             self.vram_count.configure(text="нет данных монитора")
             self.vram_tree.insert("", "end", values=("Данные о процессах появятся после опроса монитора", "—", "—", "—"), tags=("system",))
+            self.vram_selected_pid = None
+            self._update_vram_kill_button()
             return
         self.vram_count.configure(text=f"{len(rows)} {plural_ru(len(rows), 'процесс', 'процесса', 'процессов')} · DWM не показан")
+        self.vram_rows_by_pid = {row["pid"]: row for row in rows}
         for row in rows:
-            self.vram_tree.insert("", "end", values=(row["name"], row["pid"], row["role"], fmt_mib(row["dedicatedMiB"])), tags=(row["tag"],))
+            item = self.vram_tree.insert("", "end", values=(row["name"], row["pid"], row["role"], fmt_mib(row["dedicatedMiB"])), tags=(row["tag"],))
+            self.vram_item_by_pid[row["pid"]] = item
+        selected_item = self.vram_item_by_pid.get(self.vram_selected_pid) if self.vram_selected_pid is not None else None
+        if selected_item:
+            self.vram_tree.selection_set(selected_item)
+        else:
+            self.vram_selected_pid = None
+        self._update_vram_kill_button()
 
     def _sort_vram_by(self, column: str) -> None:
         if column == self.vram_sort_column:
@@ -1712,6 +1753,149 @@ class GpuGuardApp:
             if column == self.vram_sort_column:
                 suffix = " ▼" if self.vram_sort_desc else " ▲"
             self.vram_tree.heading(column, text=title + suffix)
+
+    def _protected_vram_pids(self) -> set[int]:
+        pids = {os.getpid()}
+        if self.snapshot:
+            try:
+                pids.add(int(self.snapshot.get("pid") or 0))
+            except (TypeError, ValueError):
+                pass
+        pids.discard(0)
+        return pids
+
+    def _on_vram_select(self, _event=None) -> None:
+        selection = self.vram_tree.selection()
+        if not selection:
+            self.vram_selected_pid = None
+        else:
+            try:
+                self.vram_selected_pid = int(self.vram_tree.set(selection[0], "pid"))
+            except (TypeError, ValueError, tk.TclError):
+                self.vram_selected_pid = None
+        self._update_vram_kill_button()
+
+    def _update_vram_kill_button(self) -> None:
+        row = self.vram_rows_by_pid.get(self.vram_selected_pid) if self.vram_selected_pid is not None else None
+        reason = vram_kill_block_reason(row, self._protected_vram_pids())
+        if row is None:
+            self.vram_kill_button.configure(state="disabled")
+            self.vram_action_hint.configure(text="", fg=SUBTLE)
+        elif reason:
+            self.vram_kill_button.configure(state="disabled")
+            self.vram_action_hint.configure(text=reason, fg=SUBTLE)
+        else:
+            self.vram_kill_button.configure(state="normal")
+            self.vram_action_hint.configure(text="", fg=SUBTLE)
+
+    def _confirm_vram_kill(self) -> None:
+        row = self.vram_rows_by_pid.get(self.vram_selected_pid) if self.vram_selected_pid is not None else None
+        if not row:
+            return
+        reason = vram_kill_block_reason(row, self._protected_vram_pids())
+        if reason:
+            self.vram_action_hint.configure(text=reason, fg=SUBTLE)
+            self.vram_kill_button.configure(state="disabled")
+            return
+        self._close_vram_kill_popup()
+        popup = tk.Toplevel(self.root)
+        self.vram_kill_popup = popup
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.transient(self.root)
+        popup.configure(bg=BORDER)
+        outer = tk.Frame(popup, bg=CARD)
+        outer.pack(fill="both", expand=True, padx=1, pady=1)
+        tk.Label(outer, text="Завершить процесс?", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(anchor="w", padx=20, pady=(16, 4))
+        tk.Label(
+            outer,
+            text=f"{row['name']} · PID {row['pid']}\nВыделенная VRAM: {fmt_mib(row['dedicatedMiB'])}\n\nПроцесс и его дочерние процессы будут завершены.\nНесохранённые данные будут потеряны.",
+            font=self.fonts["body"], fg=MUTED, bg=CARD, justify="left", wraplength=360,
+        ).pack(anchor="w", padx=20, pady=(0, 6))
+        buttons = tk.Frame(outer, bg=CARD)
+        buttons.pack(fill="x", padx=20, pady=(10, 16))
+        self._button(
+            buttons, "Завершить процесс",
+            lambda: self._do_confirmed_vram_kill(int(row["pid"]), str(row["name"])),
+            primary=True, accent=RED,
+        ).pack(side="right")
+        self._button(buttons, "Отмена", self._close_vram_kill_popup, primary=False).pack(side="right", padx=(0, 8))
+        popup.bind("<Escape>", lambda _event: self._close_vram_kill_popup())
+        popup.protocol("WM_DELETE_WINDOW", self._close_vram_kill_popup)
+        popup.update_idletasks()
+        width = max(420, outer.winfo_reqwidth() + 2)
+        height = outer.winfo_reqheight() + 2
+        x = self.root.winfo_rootx() + max(0, (self.root.winfo_width() - width) // 2)
+        y = self.root.winfo_rooty() + max(0, (self.root.winfo_height() - height) // 2)
+        popup.geometry(f"{width}x{height}+{x}+{y}")
+        popup.deiconify()
+        popup.lift()
+        try:
+            popup.grab_set()
+            popup.focus_force()
+        except tk.TclError:
+            pass
+
+    def _close_vram_kill_popup(self) -> None:
+        popup = self.vram_kill_popup
+        self.vram_kill_popup = None
+        if popup is not None:
+            try:
+                popup.grab_release()
+            except tk.TclError:
+                pass
+            try:
+                popup.destroy()
+            except tk.TclError:
+                pass
+
+    def _do_confirmed_vram_kill(self, pid: int, name: str) -> None:
+        self._close_vram_kill_popup()
+        self._start_vram_kill(pid, name)
+
+    def _start_vram_kill(self, pid: int, name: str) -> None:
+        row = self.vram_rows_by_pid.get(int(pid))
+        if not row:
+            self.toast("Процесс уже отсутствует в списке", "amber")
+            return
+        reason = vram_kill_block_reason(row, self._protected_vram_pids())
+        if reason:
+            self.vram_action_hint.configure(text=reason, fg=SUBTLE)
+            self._update_vram_kill_button()
+            return
+        self.vram_selected_pid = int(pid)
+        self.vram_kill_button.configure(state="disabled")
+        self.vram_action_hint.configure(text=f"Завершаю {name}…", fg=BLUE)
+
+        def work():
+            try:
+                proc = subprocess.run(
+                    ["taskkill.exe", "/PID", str(int(pid)), "/T", "/F"],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8", errors="replace", timeout=12,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                ok = proc.returncode == 0
+                error = "" if ok else ((proc.stderr or proc.stdout or "").strip()[:200])
+            except Exception as exc:
+                ok, error = False, str(exc)
+            self.queue.put(("vram_kill", {"pid": int(pid), "name": name, "ok": ok, "error": error}))
+
+        threading.Thread(target=work, name="GpuGuardVramKill", daemon=True).start()
+
+    def _handle_vram_kill(self, info: dict) -> None:
+        if info.get("ok"):
+            self.toast(f"Процесс {info.get('name')} завершён", "green")
+            self.vram_selected_pid = None
+            try:
+                self.vram_tree.selection_remove(self.vram_tree.selection())
+            except tk.TclError:
+                pass
+            self._update_vram_kill_button()
+        else:
+            error = str(info.get("error") or "неизвестная ошибка")[:120]
+            self.toast(f"Не удалось завершить {info.get('name')}: {error}", "red")
+            self._update_vram_kill_button()
 
     def _refresh_journal(self, force: bool = False) -> None:
         log_path = guard.runtime_dir() / "gpu-guard.log"
