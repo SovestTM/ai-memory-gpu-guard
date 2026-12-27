@@ -15,12 +15,14 @@ import os
 from pathlib import Path
 import queue
 import re
+import subprocess
 import sys
 import threading
 import time
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import ttk
+import webbrowser
 
 UI_DIR = Path(__file__).resolve().parent
 ROOT_DIR = UI_DIR.parent
@@ -46,6 +48,10 @@ BLUE = "#60A5FA"
 SLATE = "#94A3B8"
 FONT = "Segoe UI"
 FONT_MONO = "Cascadia Mono"
+APP_VERSION = "2.1.0"
+APP_UPDATED_AT = "2026-12-27T12:43:12+03:00"
+APP_REPO_URL = "https://github.com/SovestTM/ai-memory-gpu-guard"
+APP_AUTHOR = "SovestTM"
 APP_USER_MODEL_ID = "SovestTM.GPUGuard.Desktop"
 
 
@@ -375,6 +381,32 @@ def fmt_mib(value) -> str:
         return "—"
 
 
+def format_updated_at(value: str) -> str:
+    try:
+        return datetime.fromisoformat(value).astimezone().strftime("%d.%m.%Y · %H:%M")
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def repository_updated_at() -> str:
+    """Use the local commit time when the draft is running from a checkout."""
+    if (ROOT_DIR / ".git").exists():
+        kwargs = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(ROOT_DIR), "log", "-1", "--format=%cI"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                text=True, encoding="utf-8", errors="replace", timeout=2.0, **kwargs,
+            )
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return APP_UPDATED_AT
+
+
 def apply_window_icon(root: tk.Tk, icon_path: Path) -> None:
     """Set the real Win32 big/small icons (taskbar, Alt+Tab and title bar)."""
     if os.name != "nt":
@@ -508,6 +540,8 @@ class GpuGuardApp:
         self.connected = False
         self.last_snapshot_at = 0.0
         self.action_pending = False
+        self.about_popup = None
+        self.about_icon = None
         self.journal_events: list[tuple[str, str, str]] = []
         self.journal_filter = "all"
         self.journal_query = tk.StringVar(value="")
@@ -521,6 +555,8 @@ class GpuGuardApp:
         self._setup_window()
         self._build_sidebar()
         self._build_main()
+        self.root.bind_all("<Button-1>", self._close_about_if_outside, add="+")
+        self.root.bind_all("<Escape>", lambda _event: self._close_about(), add="+")
         self._show_page(initial_page if initial_page in self.pages else "overview")
         self.poll_stop = threading.Event()
         threading.Thread(target=self._poll_loop, name="GpuGuardUiPoll", daemon=True).start()
@@ -652,8 +688,12 @@ class GpuGuardApp:
         self.page_title.pack(anchor="w")
         self.page_subtitle = tk.Label(titles, text="", font=self.fonts["body"], fg=MUTED, bg=BG)
         self.page_subtitle.pack(anchor="w", pady=(2, 0))
-        self.sync_label = tk.Label(top, text="Арбитр", font=self.fonts["small"], fg=MUTED, bg=BG)
-        self.sync_label.pack(side="right", anchor="ne", pady=(8, 0))
+        self.sync_label = tk.Button(
+            top, text="Арбитр", font=self.fonts["small"], fg=MUTED, bg=BG,
+            activebackground=CARD_ALT, activeforeground=TEXT, relief="flat", bd=0,
+            highlightthickness=0, padx=6, pady=3, cursor="hand2", command=self.show_about,
+        )
+        self.sync_label.pack(side="right", anchor="ne", pady=(4, 0))
         self.content = tk.Frame(self.main, bg=BG)
         self.content.pack(fill="both", expand=True, padx=30, pady=(0, 24))
         self.pages: dict[str, tk.Frame] = {}
@@ -897,6 +937,111 @@ class GpuGuardApp:
         elif command == "quit":
             self.quit_app()
 
+    def show_about(self) -> None:
+        if self.about_popup is not None:
+            try:
+                if self.about_popup.winfo_exists():
+                    self._close_about()
+                    return
+            except tk.TclError:
+                pass
+            self.about_popup = None
+        popup = tk.Toplevel(self.root)
+        self.about_popup = popup
+        popup.withdraw()
+        popup.overrideredirect(True)
+        popup.transient(self.root)
+        popup.configure(bg=BORDER)
+        outer = tk.Frame(popup, bg=CARD)
+        outer.pack(fill="both", expand=True, padx=1, pady=1)
+        header = tk.Frame(outer, bg=CARD)
+        header.pack(fill="x", padx=18, pady=(16, 12))
+        self.about_icon = tk.PhotoImage(file=str(ASSETS / "app-42.png"))
+        tk.Label(header, image=self.about_icon, bg=CARD, bd=0).pack(side="left")
+        heading = tk.Frame(header, bg=CARD)
+        heading.pack(side="left", padx=(12, 0))
+        tk.Label(heading, text="GPU Guard", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(anchor="w")
+        tk.Label(heading, text="Контроль видеопамяти", font=self.fonts["small"], fg=MUTED, bg=CARD).pack(anchor="w", pady=(1, 0))
+        tk.Button(
+            header, text="✕", font=self.fonts["body"], fg=MUTED, bg=CARD,
+            activebackground=CARD_ALT, activeforeground=TEXT, relief="flat", bd=0,
+            highlightthickness=0, padx=6, pady=2, cursor="hand2", command=self._close_about,
+        ).pack(side="right", anchor="n")
+        tk.Frame(outer, bg=BORDER, height=1).pack(fill="x", padx=18)
+        body = tk.Frame(outer, bg=CARD)
+        body.pack(fill="x", padx=18, pady=(12, 12))
+        body.grid_columnconfigure(1, weight=1)
+        version = str((self.snapshot or {}).get("version") or APP_VERSION)
+        rows = [
+            ("Версия", f"{version} · черновик интерфейса", False),
+            ("Обновлён", format_updated_at(repository_updated_at()), False),
+            ("Репозиторий", "SovestTM / ai-memory-gpu-guard", True),
+            ("Автор", APP_AUTHOR, False),
+            ("Лицензия", f"MIT © 2026 {APP_AUTHOR}", False),
+        ]
+        for index, (label, value, is_link) in enumerate(rows):
+            tk.Label(body, text=label, font=self.fonts["small"], fg=SUBTLE, bg=CARD).grid(
+                row=index, column=0, sticky="nw", padx=(0, 16), pady=4,
+            )
+            if is_link:
+                tk.Button(
+                    body, text=value, font=self.fonts["small"], fg=BLUE, bg=CARD,
+                    activebackground=CARD, activeforeground="#93C5FD", relief="flat", bd=0,
+                    highlightthickness=0, padx=0, pady=0, cursor="hand2",
+                    command=lambda: webbrowser.open(APP_REPO_URL),
+                ).grid(row=index, column=1, sticky="w", pady=1)
+            else:
+                tk.Label(body, text=value, font=self.fonts["small"], fg=TEXT, bg=CARD, anchor="w", justify="left").grid(
+                    row=index, column=1, sticky="w", pady=4,
+                )
+        tk.Label(outer, text="Локальная черновая сборка · данные из репозитория", font=self.fonts["small"], fg=SUBTLE, bg=CARD).pack(
+            anchor="w", padx=18, pady=(0, 14),
+        )
+        popup.bind("<Escape>", lambda _event: self._close_about())
+        popup.protocol("WM_DELETE_WINDOW", self._close_about)
+        popup.update_idletasks()
+        width = max(420, outer.winfo_reqwidth() + 2)
+        height = outer.winfo_reqheight() + 2
+        right = self.sync_label.winfo_rootx() + self.sync_label.winfo_width()
+        x = max(self.root.winfo_rootx() + 10, right - width)
+        y = self.sync_label.winfo_rooty() + self.sync_label.winfo_height() + 14
+        popup.geometry(f"{width}x{height}+{x}+{y}")
+        popup.deiconify()
+        popup.lift()
+        try:
+            popup.focus_force()
+        except tk.TclError:
+            pass
+
+    def _close_about(self) -> None:
+        popup = self.about_popup
+        self.about_popup = None
+        if popup is not None:
+            try:
+                popup.destroy()
+            except tk.TclError:
+                pass
+
+    def _close_about_if_outside(self, event) -> None:
+        popup = self.about_popup
+        if popup is None:
+            return
+        try:
+            if not popup.winfo_exists():
+                self.about_popup = None
+                return
+        except tk.TclError:
+            self.about_popup = None
+            return
+        if event.widget is self.sync_label:
+            return
+        widget = event.widget
+        while widget is not None:
+            if widget is popup:
+                return
+            widget = getattr(widget, "master", None)
+        self._close_about()
+
     def show_window(self) -> None:
         self.root.deiconify()
         self.root.lift()
@@ -917,6 +1062,7 @@ class GpuGuardApp:
         self.root.after(180, self._poll_show_event)
 
     def hide_window(self) -> None:
+        self._close_about()
         self.root.withdraw()
         if self.tray:
             self.tray.notify("GPU Guard продолжает работать", "Арбитр остаётся в трее. Кликни по значку, чтобы открыть окно.")

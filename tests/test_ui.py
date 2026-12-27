@@ -68,6 +68,11 @@ class UiHelperTests(unittest.TestCase):
         self.assertEqual([e[1] for e in ui.order_journal_events(events, False)], ["Первое", "Второе"])
         self.assertEqual([e[1] for e in ui.order_journal_events(events, True)], ["Второе", "Первое"])
 
+    def test_repository_update_time_is_formatted(self):
+        self.assertEqual(ui.format_updated_at("not-a-date"), "not-a-date")
+        self.assertRegex(ui.format_updated_at("2026-12-27T12:43:12+03:00"), r"^\d{2}\.\d{2}\.\d{4} · \d{2}:\d{2}$")
+        self.assertRegex(ui.repository_updated_at(), r"^\d{4}-\d{2}-\d{2}T")
+
 
 if __name__ == "__main__":
     unittest.main()
