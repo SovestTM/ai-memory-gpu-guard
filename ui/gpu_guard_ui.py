@@ -48,6 +48,73 @@ FONT = "Segoe UI"
 FONT_MONO = "Cascadia Mono"
 
 
+def register_tray_notification_identity(executable: str | None = None) -> int:
+    """Give Windows 11 tray balloons the friendly name and icon of this app.
+
+    Shell_NotifyIcon balloons are filed under NotifyIconGeneratedAumid_<key>.
+    Windows lists that tray key in Control Panel\\NotifyIconSettings together
+    with the executable and its initial tooltip. Register the display name and
+    icon under the generated identity so the notification header says
+    "GPU Guard" instead of "Python".
+    """
+    if os.name != "nt":
+        return 0
+    try:
+        import winreg
+    except ImportError:
+        return 0
+    target = os.path.normcase(os.path.normpath(executable or sys.executable))
+    icon = str(ASSETS / "app.png")
+    branded = 0
+    try:
+        root = winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\NotifyIconSettings")
+    except OSError:
+        return 0
+    with root:
+        index = 0
+        while True:
+            try:
+                tray_key = winreg.EnumKey(root, index)
+                index += 1
+            except OSError:
+                break
+            try:
+                with winreg.OpenKey(root, tray_key) as item:
+                    exe = winreg.QueryValueEx(item, "ExecutablePath")[0]
+                    tooltip = winreg.QueryValueEx(item, "InitialTooltip")[0]
+            except OSError:
+                continue
+            if not isinstance(exe, str) or not isinstance(tooltip, str):
+                continue
+            if os.path.normcase(os.path.normpath(exe)) != target or not tooltip.startswith("GPU Guard"):
+                continue
+            aumid = f"NotifyIconGeneratedAumid_{tray_key}"
+            try:
+                with winreg.CreateKeyEx(
+                    winreg.HKEY_CURRENT_USER,
+                    rf"Software\Classes\AppUserModelId\{aumid}",
+                    0,
+                    winreg.KEY_SET_VALUE,
+                ) as key:
+                    winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "GPU Guard")
+                    winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, icon)
+                    winreg.SetValueEx(key, "ShowInSettings", 0, winreg.REG_DWORD, 1)
+                branded += 1
+            except OSError:
+                continue
+    return branded
+
+
+def ensure_tray_notification_identity(executable: str | None = None) -> bool:
+    """Wait briefly for the tray key Windows creates when the icon is added."""
+    for attempt in range(20):
+        if register_tray_notification_identity(executable):
+            return True
+        if attempt < 19:
+            time.sleep(0.05)
+    return False
+
+
 # ───────────────────────── native Windows notification-area icon ─────────────────────────
 
 if os.name == "nt":
@@ -211,6 +278,9 @@ class NativeTray:
                 self._apply_icon(state)
 
     def notify(self, title: str, text: str) -> None:
+        # The header reads DisplayName for the generated tray identity, so
+        # brand it before Windows shows the first balloon of this run.
+        ensure_tray_notification_identity()
         self._apply_icon(self.state, info=(title, text))
 
     def _message_loop(self) -> None:
