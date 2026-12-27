@@ -4,7 +4,8 @@
 
 - Added `ui/gpu_guard_ui.py`: a dark desktop dashboard built with stdlib Tkinter
   and a native Windows notification-area icon via `Shell_NotifyIconW`/ctypes.
-  No third-party runtime dependencies. Original colored shield icons included.
+  No third-party runtime dependencies. Original dark-emerald shield icons
+  included (same geometry for app and tray states; no vertical highlight).
 - Overview with live state, VRAM, discovered models, leases and quick actions;
   Models; human-readable Journal; persistent Settings (pause, dry-run, memory
   threshold, release delay, watched names, exclusions).

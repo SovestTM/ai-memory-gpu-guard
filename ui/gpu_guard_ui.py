@@ -284,6 +284,31 @@ def fmt_mib(value) -> str:
         return "—"
 
 
+def apply_window_icon(root: tk.Tk, icon_path: Path) -> None:
+    """Set the real Win32 big/small icons (taskbar, Alt+Tab and title bar)."""
+    if os.name != "nt":
+        return
+    try:
+        root.update_idletasks()
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.GetParent.argtypes = [wt.HWND]
+        user32.GetParent.restype = wt.HWND
+        user32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
+        user32.LoadImageW.restype = wt.HANDLE
+        user32.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        frame = user32.GetParent(root.winfo_id()) or root.winfo_id()
+        big = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, user32.GetSystemMetrics(11) or 32, user32.GetSystemMetrics(12) or 32, LR_LOADFROMFILE)
+        small = user32.LoadImageW(None, str(icon_path), IMAGE_ICON, user32.GetSystemMetrics(49) or 16, user32.GetSystemMetrics(50) or 16, LR_LOADFROMFILE)
+        if big:
+            user32.SendMessageW(frame, 0x0080, 1, big)   # WM_SETICON, ICON_BIG
+        if small:
+            user32.SendMessageW(frame, 0x0080, 0, small)  # WM_SETICON, ICON_SMALL
+        root._guard_icon_handles = (big, small)
+    except Exception:
+        pass
+
+
 def parse_names(text: str) -> list[str]:
     return sorted({part.strip().lower() for part in re.split(r"[,;\n]+", text) if part.strip()})
 
@@ -395,10 +420,7 @@ class GpuGuardApp:
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         x, y = max(0, (sw - width) // 2), max(0, (sh - height) // 2 - 20)
         root.geometry(f"{width}x{height}+{x}+{y}")
-        try:
-            root.iconbitmap(default=str(ASSETS / "tray-green.ico"))
-        except tk.TclError:
-            pass
+        apply_window_icon(root, ASSETS / "app.ico")
         root.option_add("*Font", (FONT, 10))
         self.fonts = {
             "brand": tkfont.Font(family=FONT, size=15, weight="bold"),
@@ -1026,6 +1048,11 @@ def main() -> int:
     if os.name == "nt":
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+        try:
+            # Own taskbar identity: do not inherit Python's icon/grouping.
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SovestTM.GPUGuard.Desktop")
         except Exception:
             pass
     mutex_handle = None
