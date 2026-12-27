@@ -802,13 +802,18 @@ class GpuGuardApp:
         ]):
             card = self._card(metrics)
             card.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 7, 0 if col == 2 else 7))
-            tk.Label(card, text=label, font=(FONT, 8, "bold"), fg=SUBTLE, bg=CARD).pack(anchor="w", padx=18, pady=(16, 0))
+            title_label = tk.Label(card, text=label, font=(FONT, 8, "bold"), fg=SUBTLE, bg=CARD)
+            title_label.pack(anchor="w", padx=18, pady=(16, 0))
             value = tk.Label(card, text="—", font=self.fonts["metric"], fg=TEXT, bg=CARD)
             value.pack(anchor="w", padx=18, pady=(2, 0))
             foot_label = tk.Label(card, text=foot, font=self.fonts["small"], fg=MUTED, bg=CARD)
             foot_label.pack(anchor="w", padx=18, pady=(0, 15))
             self.metric_values[key] = value
             self.metric_foot[key] = foot_label
+            if key == "vram":
+                for widget in (card, title_label, value, foot_label):
+                    widget.configure(cursor="hand2")
+                    widget.bind("<Button-1>", lambda _event: self._show_page("vram"))
         actions = tk.Frame(page, bg=BG)
         actions.pack(fill="x", pady=(0, 14))
         self.pause_button = self._button(actions, "Приостановить контроль", self.toggle_guard, primary=False)
