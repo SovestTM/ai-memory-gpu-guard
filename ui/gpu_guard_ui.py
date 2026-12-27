@@ -810,10 +810,11 @@ class GpuGuardApp:
             foot_label.pack(anchor="w", padx=18, pady=(0, 15))
             self.metric_values[key] = value
             self.metric_foot[key] = foot_label
-            if key == "vram":
+            target_page = {"vram": "vram", "models": "models", "leases": "models"}.get(key)
+            if target_page:
                 for widget in (card, title_label, value, foot_label):
                     widget.configure(cursor="hand2")
-                    widget.bind("<Button-1>", lambda _event: self._show_page("vram"))
+                    widget.bind("<Button-1>", lambda _event, page=target_page: self._show_page(page))
         actions = tk.Frame(page, bg=BG)
         actions.pack(fill="x", pady=(0, 14))
         self.pause_button = self._button(actions, "Приостановить контроль", self.toggle_guard, primary=False)
