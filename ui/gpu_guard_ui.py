@@ -378,6 +378,11 @@ class GpuGuardApp:
             self.root.after(150, self._poll_show_event)
         if minimized:
             self.root.withdraw()
+        else:
+            # Render the complete dashboard while still hidden, then reveal it
+            # in one step: no blank black Tk window at startup.
+            self.root.update_idletasks()
+            self.root.deiconify()
 
     # ── window geometry ──
     def _setup_window(self) -> None:
@@ -1048,6 +1053,9 @@ def main() -> int:
             return 0
         show_event = k32.CreateEventW(None, False, False, event_name) or None
     root = tk.Tk()
+    # Tk creates a native top-level immediately. Keep it withdrawn until all
+    # widgets are built (or forever for --minimized autostart).
+    root.withdraw()
     commands: queue.Queue = queue.Queue()
     tray = None
     try:
