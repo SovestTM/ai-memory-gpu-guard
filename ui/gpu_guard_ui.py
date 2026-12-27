@@ -547,6 +547,13 @@ SYSTEM_VRAM_PROCESSES = {
     "searchhost.exe", "shellhost.exe", "applicationframehost.exe", "lockapp.exe",
 }
 
+VRAM_COLUMNS = (
+    ("name", "ПРОЦЕСС", 280, "w"),
+    ("pid", "PID", 80, "w"),
+    ("role", "РОЛЬ", 150, "w"),
+    ("memory", "ВЫДЕЛЕННАЯ VRAM", 150, "e"),
+)
+
 
 def vram_process_rows(processes: list[dict], tracked_pids: set[int], model_pids: set[int]) -> list[dict]:
     """Prepare process rows for the VRAM tab and omit the double-counted DWM."""
@@ -575,6 +582,17 @@ def vram_process_rows(processes: list[dict], tracked_pids: set[int], model_pids:
     return sorted(rows, key=lambda row: (row["dedicatedMiB"], row["name"].lower()), reverse=True)
 
 
+def sort_vram_rows(rows: list[dict], column: str = "memory", descending: bool = True) -> list[dict]:
+    def key(row: dict):
+        if column == "pid":
+            return int(row.get("pid") or 0)
+        if column == "memory":
+            return float(row.get("dedicatedMiB") or 0)
+        return str(row.get(column) or "").casefold()
+
+    return sorted(rows, key=key, reverse=descending)
+
+
 class GpuGuardApp:
     def __init__(self, root: tk.Tk, tray: NativeTray | None, minimized: bool = False, initial_page: str = "overview", show_event: int | None = None):
         self.root = root
@@ -592,6 +610,8 @@ class GpuGuardApp:
         self.journal_filter = "all"
         self.journal_query = tk.StringVar(value="")
         self.journal_newest_first = False
+        self.vram_sort_column = "memory"
+        self.vram_sort_desc = True
         self.current_page = "overview"
         self.settings_initialized = False
         self.settings_dirty = False
@@ -864,13 +884,8 @@ class GpuGuardApp:
             wrap, columns=("name", "pid", "role", "memory"), show="headings",
             style="Guard.Treeview", height=8, selectmode="browse",
         )
-        for column, title, width, anchor in [
-            ("name", "ПРОЦЕСС", 280, "w"),
-            ("pid", "PID", 80, "w"),
-            ("role", "РОЛЬ", 150, "w"),
-            ("memory", "ВЫДЕЛЕННАЯ VRAM", 150, "e"),
-        ]:
-            self.vram_tree.heading(column, text=title, anchor=anchor)
+        for column, title, width, anchor in VRAM_COLUMNS:
+            self.vram_tree.heading(column, text=title, anchor=anchor, command=lambda c=column: self._sort_vram_by(c))
             self.vram_tree.column(column, width=width, minwidth=60, anchor=anchor, stretch=(column == "name"))
         self.vram_tree.tag_configure("tracked", foreground=AMBER)
         self.vram_tree.tag_configure("model", foreground=GREEN)
@@ -880,6 +895,7 @@ class GpuGuardApp:
         self.vram_tree.configure(yscrollcommand=scroll.set)
         scroll.pack(side="right", fill="y")
         self.vram_tree.pack(side="left", fill="both", expand=True)
+        self._paint_vram_headings()
 
     def _build_models(self, page: tk.Frame) -> None:
         card = self._card(page)
@@ -1440,6 +1456,7 @@ class GpuGuardApp:
     def _render_vram(self, snap: dict | None) -> None:
         for item in self.vram_tree.get_children():
             self.vram_tree.delete(item)
+        self._paint_vram_headings()
         if snap is None:
             for label in self.vram_values.values():
                 label.configure(text="—")
@@ -1479,6 +1496,7 @@ class GpuGuardApp:
                 shown = sampled[11:19]
         self.vram_updated.configure(text=f"Обновлено {shown}" if shown else "")
         rows = vram_process_rows(snap.get("gpuProcesses") or [], tracked_pids, model_pids)
+        rows = sort_vram_rows(rows, self.vram_sort_column, self.vram_sort_desc)
         if not rows:
             self.vram_count.configure(text="нет данных монитора")
             self.vram_tree.insert("", "end", values=("Данные о процессах появятся после опроса монитора", "—", "—", "—"), tags=("system",))
@@ -1486,6 +1504,21 @@ class GpuGuardApp:
         self.vram_count.configure(text=f"{len(rows)} {plural_ru(len(rows), 'процесс', 'процесса', 'процессов')} · DWM не показан")
         for row in rows:
             self.vram_tree.insert("", "end", values=(row["name"], row["pid"], row["role"], fmt_mib(row["dedicatedMiB"])), tags=(row["tag"],))
+
+    def _sort_vram_by(self, column: str) -> None:
+        if column == self.vram_sort_column:
+            self.vram_sort_desc = not self.vram_sort_desc
+        else:
+            self.vram_sort_column = column
+            self.vram_sort_desc = column == "memory"
+        self._render_vram(self.snapshot)
+
+    def _paint_vram_headings(self) -> None:
+        for column, title, _width, _anchor in VRAM_COLUMNS:
+            suffix = ""
+            if column == self.vram_sort_column:
+                suffix = " ▼" if self.vram_sort_desc else " ▲"
+            self.vram_tree.heading(column, text=title + suffix)
 
     def _refresh_journal(self, force: bool = False) -> None:
         log_path = guard.runtime_dir() / "gpu-guard.log"

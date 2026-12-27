@@ -93,6 +93,19 @@ class UiHelperTests(unittest.TestCase):
         self.assertEqual(ui.plural_ru(11, "процесс", "процесса", "процессов"), "процессов")
         self.assertEqual(ui.plural_ru(24, "процесс", "процесса", "процессов"), "процесса")
 
+    def test_vram_columns_sort_ascending_and_descending(self):
+        rows = [
+            {"pid": 3, "name": "Beta.exe", "role": "Прочее", "dedicatedMiB": 10.0},
+            {"pid": 1, "name": "alpha.exe", "role": "Система", "dedicatedMiB": 100.0},
+            {"pid": 2, "name": "Gamma.exe", "role": "ИИ-модель", "dedicatedMiB": 50.0},
+        ]
+        self.assertEqual([r["name"] for r in ui.sort_vram_rows(rows, "memory", True)], ["alpha.exe", "Gamma.exe", "Beta.exe"])
+        self.assertEqual([r["name"] for r in ui.sort_vram_rows(rows, "memory", False)], ["Beta.exe", "Gamma.exe", "alpha.exe"])
+        self.assertEqual([r["name"] for r in ui.sort_vram_rows(rows, "name", False)], ["alpha.exe", "Beta.exe", "Gamma.exe"])
+        self.assertEqual([r["pid"] for r in ui.sort_vram_rows(rows, "pid", False)], [1, 2, 3])
+        self.assertEqual([r["pid"] for r in ui.sort_vram_rows(rows, "pid", True)], [3, 2, 1])
+        self.assertEqual([r["role"] for r in ui.sort_vram_rows(rows, "role", False)], ["ИИ-модель", "Прочее", "Система"])
+
 
 if __name__ == "__main__":
     unittest.main()
