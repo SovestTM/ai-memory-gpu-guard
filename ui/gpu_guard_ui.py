@@ -991,7 +991,6 @@ class GpuGuardApp:
         self.hero.configure(highlightbackground=accent)
         self.sidebar_dot.configure(fg=accent)
         self.sidebar_state.configure(text="Подключено")
-        self.brand_icon.itemconfigure(1, fill=accent)
         version_text = f"Арбитр {version}"
         if self.sync_label.cget("text") != version_text:
             self.sync_label.configure(text=version_text)
