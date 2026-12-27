@@ -1,5 +1,29 @@
 # Changelog
 
+## 2.1.3 — 2026-12-27
+
+- Added a proper per-user uninstaller. The installer writes `install-info.ini`,
+  copies itself as `GPUGuard-Uninstall.exe`, registers `GPU Guard` under HKCU
+  `Software\Microsoft\Windows\CurrentVersion\Uninstall\GPUGuard` (including
+  `UninstallString` and `QuietUninstallString`), and keeps both generated files out
+  of `git status` through `.git/info/exclude`.
+- GPU Guard now appears in Windows "Installed apps". The uninstaller shows a dark
+  confirmation dialog explaining what will be removed and offers "Удалить также
+  настройки и журналы" (enabled by default). It stops and removes the arbiter/UI
+  scheduled tasks, deletes Start Menu and Desktop shortcuts, removes the registry
+  entry, optionally removes the runtime directory, and schedules cleanup of its own
+  install folder after the uninstaller exits.
+- Silent uninstall: `GPUGuard-Uninstall.exe /uninstall /quiet` (also `/keepdata`).
+  `/uninstall` is refused when the executable is not in an installed GPU Guard copy,
+  so a Setup.exe downloaded to Desktop/Downloads can never schedule those folders
+  for deletion.
+- Running the setup over an existing installed copy now upgrades it instead of
+  failing with "folder is not empty": only a clean, tracked `main` checkout of this
+  repository is accepted, local modifications abort before a fast-forward merge,
+  and the old tasks are stopped and re-registered after the update. This also adds
+  the uninstaller registration to installations originally made with 2.1.2.
+- Release asset: `GPUGuard-Setup-2.1.3.exe`.
+
 ## 2.1.2 — 2026-12-27
 
 - Added a Windows GUI installer (`installer/GPUGuardSetup.cs`, built with the

@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.1.2"
+VERSION = "2.1.3"
 DEFAULT_PORT = 49317
 PERSISTENT_KEYS = ("enabled", "dryRun", "minProcessMemoryMiB", "releaseDelayMs", "watchNames",
                    "excludeNames", "includeDefaultExclusions", "restartJanOnRelease", "janGracefulTimeoutMs", "pollIntervalMs")
