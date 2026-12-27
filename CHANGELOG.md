@@ -11,14 +11,28 @@
   threshold, release delay, watched names, exclusions).
 - Closing the window hides it to the tray with a standard balloon notification.
   Left click reopens; right-click menu can pause/resume, open settings or exit.
+- UI wording is generalized beyond games: "control" replaces "guard" throughout,
+  the normal status is "Видеокарта под контролем", and the subtitle honestly
+  explains that models may occupy VRAM and will yield when another app needs it.
+- Journal gained category chips (All / GPU / Control / Errors), instant text
+  search and a clickable "newest at bottom / newest at top" order toggle.
+- Clicking "Арбитр 2.1.0" opens an About popup with version, last repository
+  update time, GitHub link, author and MIT license; it closes on outside click,
+  Escape, the close button or a second click.
+- New dark-emerald shield icons for the window/taskbar and tray states (no
+  vertical highlight), matching sidebar branding. The window title is simply
+  "GPU Guard", and the tray-balloon header uses the registered GPU Guard
+  notification identity and shield.
 - Daemon now persists GUI changes to `<runtime>/settings.json`; persisted choices
   win over DSH bridge defaults and survive daemon restarts. Pausing releases an
   existing hold. Added regression test — total 13 Python core tests.
 - Installer registers a separate `GpuGuard-UI` logon task (start minimized in
   tray); `-NoUi` skips it. Uninstaller removes both tasks.
-- UI helper tests cover formatting, executable list parsing and human-readable
-  journal translation. Native tray callback, close-to-tray, single-instance
-  wake and live GUI actions were exercised on Windows 11.
+- UI helper tests cover formatting, executable list parsing, human-readable
+  journal translation, journal filters/search, newest-first ordering and
+  repository-time formatting (7 tests). Native tray callback, close-to-tray,
+  single-instance wake, live GUI actions, filters/sort and the About popup were
+  exercised on Windows 11.
 
 ## 2.0.3 — 2026-12-27
 
