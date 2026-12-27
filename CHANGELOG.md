@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.1.2 — 2026-12-27
+
+- Added a Windows GUI installer (`installer/GPUGuardSetup.cs`, built with the
+  .NET Framework C# compiler): welcome, Python 3.10+ / Tkinter check with manual
+  selection, Git check, install folder, UI/desktop-shortcut/launch options, progress
+  log and finish page. It installs for the current user without administrator rights.
+- The installer clones the clean public `main` branch into
+  `%LOCALAPPDATA%\\Programs\\GPU Guard`, runs `install.ps1`, creates Start Menu and
+  optional desktop shortcuts, starts the arbiter/UI and launches the window. Because
+  the installed copy is a clean git checkout, the built-in git auto-update continues
+  to work. A `/silent` command-line mode is included for automated checks.
+- Release asset: `GPUGuard-Setup-2.1.2.exe`. The executable is currently unsigned, so
+  Windows SmartScreen may show an unknown-publisher warning.
+
 ## 2.1.1 — 2026-12-27
 
 - Added a VRAM breakdown page: per-process dedicated memory is aggregated by PID in
