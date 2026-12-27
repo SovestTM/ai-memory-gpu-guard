@@ -122,4 +122,5 @@ if __name__ == "__main__":
     green = icon("green")
     green.save(OUT / "app.ico", format="ICO", sizes=ICO_SIZES)
     green.save(OUT / "app.png")
+    green.resize((42, 42), Image.Resampling.LANCZOS).save(OUT / "app-42.png")
     print("icons:", ", ".join(sorted(p.name for p in OUT.iterdir())))
