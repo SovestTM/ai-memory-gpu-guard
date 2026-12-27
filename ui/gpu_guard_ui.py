@@ -374,7 +374,6 @@ class GpuGuardApp:
         self.poll_stop = threading.Event()
         threading.Thread(target=self._poll_loop, name="GpuGuardUiPoll", daemon=True).start()
         self.root.after(80, self._drain_queue)
-        self.root.after(500, self._clock_tick)
         if self.show_event:
             self.root.after(150, self._poll_show_event)
         if minimized:
@@ -505,7 +504,7 @@ class GpuGuardApp:
         self.page_title.pack(anchor="w")
         self.page_subtitle = tk.Label(titles, text="", font=self.fonts["body"], fg=MUTED, bg=BG)
         self.page_subtitle.pack(anchor="w", pady=(2, 0))
-        self.sync_label = tk.Label(top, text="Подключение…", font=self.fonts["small"], fg=MUTED, bg=BG)
+        self.sync_label = tk.Label(top, text="Арбитр", font=self.fonts["small"], fg=MUTED, bg=BG)
         self.sync_label.pack(side="right", anchor="ne", pady=(8, 0))
         self.content = tk.Frame(self.main, bg=BG)
         self.content.pack(fill="both", expand=True, padx=30, pady=(0, 24))
@@ -710,13 +709,6 @@ class GpuGuardApp:
         if self.running:
             self.root.after(80, self._drain_queue)
 
-    def _clock_tick(self) -> None:
-        if not self.running:
-            return
-        if self.connected:
-            self.sync_label.configure(text="Обновлено " + datetime.now().strftime("%H:%M:%S"))
-        self.root.after(1000, self._clock_tick)
-
     def _handle_tray(self, command: str) -> None:
         if command == "show":
             self.show_window()
@@ -855,7 +847,6 @@ class GpuGuardApp:
             self.status_accent = RED
             self.sidebar_dot.configure(fg=RED)
             self.sidebar_state.configure(text="Нет связи")
-            self.sync_label.configure(text="Арбитр не отвечает · пробую снова")
             self.hero_dot.configure(fg=RED)
             self.hero_title.configure(text="Арбитр недоступен")
             self.hero_subtitle.configure(text="Проверь задачу AI-Memory-GpuGuard. Окно продолжит попытки подключения автоматически.")
@@ -908,7 +899,9 @@ class GpuGuardApp:
         self.sidebar_dot.configure(fg=accent)
         self.sidebar_state.configure(text="Подключено")
         self.brand_icon.itemconfigure(1, fill=accent)
-        self.sync_label.configure(text=f"Арбитр {version} · обновлено {datetime.now().strftime('%H:%M:%S')}")
+        version_text = f"Арбитр {version}"
+        if self.sync_label.cget("text") != version_text:
+            self.sync_label.configure(text=version_text)
         self.pause_button.configure(text="Приостановить охрану" if enabled else "Возобновить охрану", state="disabled" if self.action_pending else "normal")
         self.overview_note.configure(text="Настройки сохраняются на диск" if enabled else "Охрана не выгружает модели")
         self._paint_nav_accent()
