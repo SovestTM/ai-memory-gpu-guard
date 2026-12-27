@@ -213,6 +213,44 @@ def matches_name(name: str, pattern: str) -> bool:
 
 # ───────────────────────── Windows process helpers ─────────────────────────
 
+def aggregate_gpu_processes(processes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Combine per-adapter/per-engine GPU counters into one row per PID."""
+    by_pid: dict[int, dict[str, Any]] = {}
+    for proc in processes or []:
+        try:
+            pid = int(proc.get("pid"))
+        except (TypeError, ValueError):
+            continue
+        if pid <= 0:
+            continue
+        dedicated = max(0.0, float(proc.get("dedicatedBytes") or 0) / 1048576)
+        if dedicated <= 0:
+            continue
+        name = str(proc.get("name") or "").strip()
+        entry = by_pid.get(pid)
+        if entry is None:
+            try:
+                parent_pid = int(proc.get("parentPid") or 0)
+            except (TypeError, ValueError):
+                parent_pid = 0
+            entry = {
+                "pid": pid,
+                "parentPid": parent_pid if parent_pid > 0 else None,
+                "name": name or f"PID {pid}",
+                "dedicatedMiB": 0.0,
+            }
+            by_pid[pid] = entry
+        elif not name:
+            continue
+        entry["dedicatedMiB"] += dedicated
+    rows = []
+    for entry in by_pid.values():
+        entry["dedicatedMiB"] = round(entry["dedicatedMiB"], 1)
+        if entry["dedicatedMiB"] > 0:
+            rows.append(entry)
+    return sorted(rows, key=lambda item: (item["dedicatedMiB"], item["name"].lower()), reverse=True)
+
+
 def pid_alive(pid: int) -> bool:
     if os.name != "nt":
         try:
@@ -362,6 +400,7 @@ class Arbiter:
         self.last_error: str | None = None
         self.last_monitor_stderr = ""
         self.gpu_dedicated_mib: float | None = None
+        self.gpu_processes: list[dict[str, Any]] = []
         self.jan_restart_pending = False
         self.jan_lazy_restore = False
         self.eviction_in_progress = False
@@ -529,6 +568,7 @@ class Arbiter:
             if not self.config["enabled"]:
                 self.monitor = "disabled"
                 self.tracked = {}
+                self.gpu_processes = []
                 return
             if sample.get("ok") is not True:
                 message = str(sample.get("error") or "неизвестная ошибка счётчиков GPU")
@@ -536,12 +576,14 @@ class Arbiter:
                     self.runtime.log(f"[arbiter] monitor error: {message}")
                 self.monitor = "degraded"
                 self.last_error = message
+                self.gpu_processes = []
                 self._publish()
                 return
             self.monitor = "running"
             self.last_ok_at = self.last_sample_at
             self.last_error = None
             self.gpu_dedicated_mib = round((float(sample.get("dedicatedBytes") or 0) / 1048576) * 10) / 10
+            self.gpu_processes = aggregate_gpu_processes(sample.get("processes") or [])
             self._reap_leases_locked()
             self._refresh_discovered_locked(sample)
             managed = set(self.discovered)
@@ -796,6 +838,7 @@ class Arbiter:
                 "evictionInProgress": self.eviction_in_progress,
                 "lastEvictResults": list(self.last_evict_results), "lastEvent": self.last_event, "lastError": self.last_error,
                 "lastMonitorStderr": self.last_monitor_stderr or None, "gpuDedicatedMiB": self.gpu_dedicated_mib,
+                "gpuProcesses": [dict(item) for item in self.gpu_processes],
                 "tracked": [{**item, "firstSeenAt": now_iso(item["firstSeenAt"])} for item in self.tracked.values()],
                 "detectedInDryRun": self.detected_dry,
                 "discoveredModels": [{**item, "firstSeenAt": now_iso(item["firstSeenAt"]), "lastSeenAt": now_iso(item["lastSeenAt"])}

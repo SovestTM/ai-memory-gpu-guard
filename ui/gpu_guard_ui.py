@@ -529,6 +529,52 @@ def order_journal_events(events: list[tuple[str, str, str]], newest_first: bool 
     return list(reversed(events)) if newest_first else list(events)
 
 
+def plural_ru(count: int, one: str, few: str, many: str) -> str:
+    n = abs(int(count)) % 100
+    if 11 <= n <= 14:
+        return many
+    n %= 10
+    if n == 1:
+        return one
+    if 2 <= n <= 4:
+        return few
+    return many
+
+
+SYSTEM_VRAM_PROCESSES = {
+    "system", "registry", "memcompression", "csrss.exe", "winlogon.exe", "fontdrvhost.exe",
+    "explorer.exe", "textinputhost.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+    "searchhost.exe", "shellhost.exe", "applicationframehost.exe", "lockapp.exe",
+}
+
+
+def vram_process_rows(processes: list[dict], tracked_pids: set[int], model_pids: set[int]) -> list[dict]:
+    """Prepare process rows for the VRAM tab and omit the double-counted DWM."""
+    rows = []
+    for item in processes or []:
+        try:
+            pid = int(item.get("pid"))
+        except (TypeError, ValueError):
+            continue
+        name = str(item.get("name") or f"PID {pid}").strip()
+        if name.lower() == "dwm.exe":
+            continue
+        if pid in tracked_pids:
+            role, tag = "Под наблюдением", "tracked"
+        elif pid in model_pids:
+            role, tag = "ИИ-модель", "model"
+        elif name.lower() in SYSTEM_VRAM_PROCESSES:
+            role, tag = "Система", "system"
+        else:
+            role, tag = "Прочее", "other"
+        try:
+            memory = float(item.get("dedicatedMiB") or 0)
+        except (TypeError, ValueError):
+            memory = 0.0
+        rows.append({"pid": pid, "name": name, "role": role, "tag": tag, "dedicatedMiB": memory})
+    return sorted(rows, key=lambda row: (row["dedicatedMiB"], row["name"].lower()), reverse=True)
+
+
 class GpuGuardApp:
     def __init__(self, root: tk.Tk, tray: NativeTray | None, minimized: bool = False, initial_page: str = "overview", show_event: int | None = None):
         self.root = root
@@ -612,7 +658,7 @@ class GpuGuardApp:
         tk.Frame(self.sidebar, bg=BORDER, height=1).pack(fill="x", padx=22, pady=(18, 16))
         self.nav_items: dict[str, tk.Button] = {}
         self.nav_bars: dict[str, tk.Frame] = {}
-        for key, label in [("overview", "Обзор"), ("models", "Модели и аренды"), ("journal", "Журнал"), ("settings", "Настройки")]:
+        for key, label in [("overview", "Обзор"), ("vram", "Видеопамять"), ("models", "Модели и аренды"), ("journal", "Журнал"), ("settings", "Настройки")]:
             row = tk.Frame(self.sidebar, bg=SIDEBAR)
             row.pack(fill="x", padx=(0, 12), pady=2)
             bar = tk.Frame(row, bg=SIDEBAR, width=3, height=38)
@@ -653,9 +699,10 @@ class GpuGuardApp:
             self.nav_items[name].configure(bg=CARD if active else SIDEBAR, fg=TEXT if active else MUTED)
             self.nav_bars[name].configure(bg=self.status_accent if active else SIDEBAR)
         self.current_page = key
-        self.page_title.configure(text={"overview": "Обзор", "models": "Модели и аренды", "journal": "Журнал событий", "settings": "Настройки"}[key])
+        self.page_title.configure(text={"overview": "Обзор", "vram": "Видеопамять", "models": "Модели и аренды", "journal": "Журнал событий", "settings": "Настройки"}[key])
         self.page_subtitle.configure(text={
             "overview": "Что сейчас происходит с видеопамятью",
+            "vram": "Кто занимает видеокарту и как считаются цифры",
             "models": "Автообнаружение без ручного списка моделей",
             "journal": "Что арбитр сделал и почему",
             "settings": "Параметры сохраняются между перезапусками",
@@ -697,9 +744,10 @@ class GpuGuardApp:
         self.content = tk.Frame(self.main, bg=BG)
         self.content.pack(fill="both", expand=True, padx=30, pady=(0, 24))
         self.pages: dict[str, tk.Frame] = {}
-        for key in ("overview", "models", "journal", "settings"):
+        for key in ("overview", "vram", "models", "journal", "settings"):
             self.pages[key] = tk.Frame(self.content, bg=BG)
         self._build_overview(self.pages["overview"])
+        self._build_vram(self.pages["vram"])
         self._build_models(self.pages["models"])
         self._build_journal(self.pages["journal"])
         self._build_settings(self.pages["settings"])
@@ -747,6 +795,7 @@ class GpuGuardApp:
         self.pause_button.pack(side="left")
         self._button(actions, "Настройки", lambda: self._show_page("settings")).pack(side="left", padx=(10, 0))
         self._button(actions, "Открыть журнал", lambda: self._show_page("journal")).pack(side="left", padx=(10, 0))
+        self._button(actions, "Расшифровка VRAM", lambda: self._show_page("vram")).pack(side="left", padx=(10, 0))
         self.overview_note = tk.Label(actions, text="", font=self.fonts["small"], fg=SUBTLE, bg=BG)
         self.overview_note.pack(side="right", pady=8)
         watched = self._card(page)
@@ -758,6 +807,79 @@ class GpuGuardApp:
         self.watch_count.pack(side="right")
         self.watched_body = tk.Frame(watched, bg=CARD)
         self.watched_body.pack(fill="both", expand=True, padx=20, pady=(2, 14))
+
+    def _build_vram(self, page: tk.Frame) -> None:
+        summary = self._card(page)
+        summary.pack(fill="x")
+        head = tk.Frame(summary, bg=CARD)
+        head.pack(fill="x", padx=22, pady=(16, 2))
+        tk.Label(head, text="Кто занимает видеопамять", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(side="left")
+        self.vram_updated = tk.Label(head, text="", font=self.fonts["small"], fg=SUBTLE, bg=CARD)
+        self.vram_updated.pack(side="right")
+        stats = tk.Frame(summary, bg=CARD)
+        stats.pack(fill="x", padx=22, pady=(8, 8))
+        for col in range(3):
+            stats.grid_columnconfigure(col, weight=1, uniform="vram")
+        self.vram_values: dict[str, tk.Label] = {}
+        for col, (key, label, foot) in enumerate([
+            ("total", "ЗАНЯТО ПРОЦЕССАМИ", "вся выделенная VRAM адаптера"),
+            ("tracked", "ПОД НАБЛЮДЕНИЕМ", "GPU-приложения-кандидаты"),
+            ("other", "ВНЕ НАБЛЮДЕНИЯ", "модели, другие процессы и система"),
+        ]):
+            cell = tk.Frame(stats, bg=CARD)
+            cell.grid(row=0, column=col, sticky="w", padx=(0 if col == 0 else 16, 0))
+            tk.Label(cell, text=label, font=(FONT, 8, "bold"), fg=SUBTLE, bg=CARD).pack(anchor="w")
+            value = tk.Label(cell, text="—", font=(FONT, 21, "bold"), fg=TEXT, bg=CARD)
+            value.pack(anchor="w", pady=(2, 0))
+            tk.Label(cell, text=foot, font=self.fonts["small"], fg=MUTED, bg=CARD).pack(anchor="w")
+            self.vram_values[key] = value
+        tk.Label(
+            summary,
+            text="«Занято процессами» — вся выделенная видеопамять адаптера по данным Windows. «Под наблюдением» — только GPU-приложения-кандидаты: они превысили порог или указаны в списке наблюдения. Остальное занимают ИИ-модели, другие программы и система. DWM не включён в список: Windows учитывает в нём общие поверхности окон, поэтому его цифра пересекается с памятью остальных процессов.",
+            font=self.fonts["small"], fg=MUTED, bg=CARD, wraplength=640, justify="left",
+        ).pack(anchor="w", padx=22, pady=(0, 16))
+
+        table = self._card(page)
+        table.pack(fill="both", expand=True, pady=(14, 0))
+        table_head = tk.Frame(table, bg=CARD)
+        table_head.pack(fill="x", padx=20, pady=(15, 8))
+        tk.Label(table_head, text="Процессы в видеопамяти", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(side="left")
+        self.vram_count = tk.Label(table_head, text="", font=self.fonts["small"], fg=SUBTLE, bg=CARD)
+        self.vram_count.pack(side="right")
+        wrap = tk.Frame(table, bg=CARD)
+        wrap.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("Guard.Treeview", background=CARD, fieldbackground=CARD, foreground=TEXT,
+                        rowheight=30, borderwidth=0, relief="flat", bordercolor=CARD,
+                        lightcolor=CARD, darkcolor=CARD, font=self.fonts["body"])
+        style.map("Guard.Treeview", background=[("selected", CARD_ALT)], foreground=[("selected", TEXT)])
+        style.configure("Guard.Treeview.Heading", background=CARD_ALT, foreground=MUTED,
+                        relief="flat", borderwidth=0, font=(FONT, 8, "bold"))
+        style.map("Guard.Treeview.Heading", background=[("active", BORDER)], foreground=[("active", TEXT)])
+        self.vram_tree = ttk.Treeview(
+            wrap, columns=("name", "pid", "role", "memory"), show="headings",
+            style="Guard.Treeview", height=8, selectmode="browse",
+        )
+        for column, title, width, anchor in [
+            ("name", "ПРОЦЕСС", 280, "w"),
+            ("pid", "PID", 80, "w"),
+            ("role", "РОЛЬ", 150, "w"),
+            ("memory", "ВЫДЕЛЕННАЯ VRAM", 150, "e"),
+        ]:
+            self.vram_tree.heading(column, text=title, anchor=anchor)
+            self.vram_tree.column(column, width=width, minwidth=60, anchor=anchor, stretch=(column == "name"))
+        self.vram_tree.tag_configure("tracked", foreground=AMBER)
+        self.vram_tree.tag_configure("model", foreground=GREEN)
+        self.vram_tree.tag_configure("system", foreground=MUTED)
+        self.vram_tree.tag_configure("other", foreground=TEXT)
+        scroll = ttk.Scrollbar(wrap, command=self.vram_tree.yview, orient="vertical", style="Guard.Vertical.TScrollbar")
+        self.vram_tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.vram_tree.pack(side="left", fill="both", expand=True)
 
     def _build_models(self, page: tk.Frame) -> None:
         card = self._card(page)
@@ -1175,6 +1297,7 @@ class GpuGuardApp:
             self.hero_subtitle.configure(text="Проверь задачу AI-Memory-GpuGuard. Окно продолжит попытки подключения автоматически.")
             self.hero_badge.configure(text="НЕТ СВЯЗИ", fg=RED)
             self.overview_note.configure(text="")
+            self._render_vram(None)
             self._paint_nav_accent()
             if self.tray:
                 self.tray.set_state("red", "GPU Guard — арбитр недоступен", paused=False)
@@ -1242,6 +1365,7 @@ class GpuGuardApp:
         self.metric_foot["leases"].configure(text="воркеры с допуском" if leases else "новых запусков нет")
         self._render_watched(tracked, held)
         self._render_models(snap)
+        self._render_vram(snap)
         if self.current_page == "journal":
             self._refresh_journal()
         if not self.settings_initialized and not self.settings_dirty:
@@ -1313,6 +1437,56 @@ class GpuGuardApp:
             tk.Label(row, text=str(lease.get("kind", "")), font=self.fonts["small"], fg=BLUE, bg=CARD_ALT).pack(side="left", padx=(10, 0))
             tk.Label(row, text=fmt_mib(lease.get("estimatedMiB", 0)), font=(FONT, 10, "bold"), fg=BLUE, bg=CARD_ALT).pack(side="right", padx=14)
 
+    def _render_vram(self, snap: dict | None) -> None:
+        for item in self.vram_tree.get_children():
+            self.vram_tree.delete(item)
+        if snap is None:
+            for label in self.vram_values.values():
+                label.configure(text="—")
+            self.vram_updated.configure(text="")
+            self.vram_count.configure(text="нет связи с арбитром")
+            return
+        total = snap.get("gpuDedicatedMiB")
+        tracked = snap.get("tracked") or []
+        models = snap.get("discoveredModels") or []
+        tracked_pids: set[int] = set()
+        for item in tracked:
+            try:
+                tracked_pids.add(int(item.get("pid")))
+            except (TypeError, ValueError):
+                pass
+        model_pids: set[int] = set()
+        for item in models:
+            try:
+                model_pids.add(int(item.get("pid")))
+            except (TypeError, ValueError):
+                pass
+        tracked_sum = sum(float(item.get("dedicatedMiB") or 0) for item in tracked)
+        if total is None:
+            for label in self.vram_values.values():
+                label.configure(text="—")
+        else:
+            total_value = float(total)
+            self.vram_values["total"].configure(text=fmt_mib(total_value))
+            self.vram_values["tracked"].configure(text=fmt_mib(tracked_sum))
+            self.vram_values["other"].configure(text=fmt_mib(max(0.0, total_value - tracked_sum)))
+        sampled = str(snap.get("lastSampleAt") or "")
+        shown = ""
+        if sampled:
+            try:
+                shown = datetime.fromisoformat(sampled.replace("Z", "+00:00")).astimezone().strftime("%H:%M:%S")
+            except ValueError:
+                shown = sampled[11:19]
+        self.vram_updated.configure(text=f"Обновлено {shown}" if shown else "")
+        rows = vram_process_rows(snap.get("gpuProcesses") or [], tracked_pids, model_pids)
+        if not rows:
+            self.vram_count.configure(text="нет данных монитора")
+            self.vram_tree.insert("", "end", values=("Данные о процессах появятся после опроса монитора", "—", "—", "—"), tags=("system",))
+            return
+        self.vram_count.configure(text=f"{len(rows)} {plural_ru(len(rows), 'процесс', 'процесса', 'процессов')} · DWM не показан")
+        for row in rows:
+            self.vram_tree.insert("", "end", values=(row["name"], row["pid"], row["role"], fmt_mib(row["dedicatedMiB"])), tags=(row["tag"],))
+
     def _refresh_journal(self, force: bool = False) -> None:
         log_path = guard.runtime_dir() / "gpu-guard.log"
         try:
@@ -1365,7 +1539,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="GPU Guard desktop dashboard and tray")
     parser.add_argument("--runtime-dir", default="")
     parser.add_argument("--minimized", action="store_true", help="start in notification area without opening the window")
-    parser.add_argument("--page", choices=("overview", "models", "journal", "settings"), default="overview", help="initial window page")
+    parser.add_argument("--page", choices=("overview", "vram", "models", "journal", "settings"), default="overview", help="initial window page")
     args = parser.parse_args()
     if args.runtime_dir:
         os.environ["GPU_GUARD_RUNTIME_DIR"] = str(Path(args.runtime_dir).expanduser())

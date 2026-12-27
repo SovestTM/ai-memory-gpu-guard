@@ -73,6 +73,26 @@ class UiHelperTests(unittest.TestCase):
         self.assertRegex(ui.format_updated_at("2026-12-27T12:43:12+03:00"), r"^\d{2}\.\d{2}\.\d{4} · \d{2}:\d{2}$")
         self.assertRegex(ui.repository_updated_at(), r"^\d{4}-\d{2}-\d{2}T")
 
+    def test_vram_rows_mark_roles_and_skip_dwm(self):
+        processes = [
+            {"pid": 10, "name": "cs2.exe", "dedicatedMiB": 2236.6},
+            {"pid": 11, "name": "python.exe", "dedicatedMiB": 1648.9},
+            {"pid": 12, "name": "dwm.exe", "dedicatedMiB": 4892.6},
+            {"pid": 13, "name": "explorer.exe", "dedicatedMiB": 137.9},
+            {"pid": 14, "name": "chrome.exe", "dedicatedMiB": 226.0},
+        ]
+        rows = ui.vram_process_rows(processes, {10}, {11})
+        self.assertEqual([row["name"] for row in rows], ["cs2.exe", "python.exe", "chrome.exe", "explorer.exe"])
+        self.assertEqual([row["role"] for row in rows], ["Под наблюдением", "ИИ-модель", "Прочее", "Система"])
+        self.assertEqual([row["tag"] for row in rows], ["tracked", "model", "other", "system"])
+
+    def test_russian_process_count(self):
+        self.assertEqual(ui.plural_ru(1, "процесс", "процесса", "процессов"), "процесс")
+        self.assertEqual(ui.plural_ru(2, "процесс", "процесса", "процессов"), "процесса")
+        self.assertEqual(ui.plural_ru(5, "процесс", "процесса", "процессов"), "процессов")
+        self.assertEqual(ui.plural_ru(11, "процесс", "процесса", "процессов"), "процессов")
+        self.assertEqual(ui.plural_ru(24, "процесс", "процесса", "процессов"), "процесса")
+
 
 if __name__ == "__main__":
     unittest.main()

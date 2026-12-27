@@ -43,6 +43,20 @@ class DiscoveryTests(unittest.TestCase):
     def test_common_inference_runtimes_are_recognized_by_runtime_not_model(self):
         self.assertEqual(daemon.classify_ai_process(proc(15, "llama-server.exe", 2000))["adapter"], "llama.cpp")
         self.assertEqual(daemon.classify_ai_process(proc(16, "python.exe", 2000, command="python -m vllm.entrypoints.openai.api_server --model anything"))["adapter"], "vLLM")
+
+    def test_gpu_process_counters_are_aggregated_by_pid(self):
+        rows = [
+            proc(100, "game.exe", 1500),
+            proc(100, "game.exe", 200.5),
+            proc(101, "chrome.exe", 100, parent=1),
+            proc(102, "zero.exe", 0),
+        ]
+        out = daemon.aggregate_gpu_processes(rows)
+        self.assertEqual([(item["pid"], item["name"], item["dedicatedMiB"]) for item in out], [
+            (100, "game.exe", 1700.5),
+            (101, "chrome.exe", 100.0),
+        ])
+        self.assertNotIn("zero.exe", [item["name"] for item in out])
         self.assertEqual(daemon.classify_ai_process(proc(17, "python.exe", 2000, command="python ComfyUI/main.py"))["adapter"], "diffusers")
 
 
