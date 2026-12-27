@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ui"))
 sys.path.insert(0, str(ROOT / "client"))
 import gpu_guard_ui as ui
+import updater
 
 
 class UiHelperTests(unittest.TestCase):
@@ -105,6 +108,32 @@ class UiHelperTests(unittest.TestCase):
         self.assertEqual([r["pid"] for r in ui.sort_vram_rows(rows, "pid", False)], [1, 2, 3])
         self.assertEqual([r["pid"] for r in ui.sort_vram_rows(rows, "pid", True)], [3, 2, 1])
         self.assertEqual([r["role"] for r in ui.sort_vram_rows(rows, "role", False)], ["ИИ-модель", "Прочее", "Система"])
+
+    def test_update_version_comparison(self):
+        self.assertFalse(updater.version_is_newer("v2.1.0", "2.1"))
+        self.assertTrue(updater.version_is_newer("v2.1.1", "2.1.0"))
+        self.assertTrue(updater.version_is_newer("v2.2.0-rc.1", "2.1.9"))
+        self.assertFalse(updater.version_is_newer("v2.1.0", "2.1.0"))
+
+    def test_update_check_reports_available_release(self):
+        release = {"tag": "v2.2.0", "version": "2.2.0", "name": "GPU Guard 2.2.0", "url": "https://example.invalid/release", "published_at": "2026-12-27T10:00:00Z"}
+        state = {"allowed": True, "reason": "", "branch": "main"}
+        with mock.patch.object(updater, "fetch_latest_release", return_value=release), mock.patch.object(updater, "git_update_state", return_value=state):
+            result = updater.check_for_update(Path("C:/definitely-not-used"), "2.1.0")
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["update_available"])
+        self.assertTrue(result["can_update"])
+        self.assertEqual(result["latest_version"], "2.2.0")
+
+    def test_updater_refuses_non_git_and_unpublished_branch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            state = updater.git_update_state(Path(folder))
+        self.assertFalse(state["allowed"])
+        self.assertIn("git", state["reason"])
+        with mock.patch.object(updater, "git_update_state", return_value={"allowed": False, "reason": "текущая ветка feature не main", "branch": "feature"}):
+            result = updater.install_update(Path("C:/definitely-not-used"), "v2.2.0")
+        self.assertFalse(result["ok"])
+        self.assertIn("feature", result["error"])
 
 
 if __name__ == "__main__":

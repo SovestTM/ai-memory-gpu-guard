@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased — 2026-12-27
+
+- Added a VRAM breakdown page: per-process dedicated memory is aggregated by PID in
+  the daemon snapshot, shown with roles (tracked application, AI model, system, other),
+  and explained against the adapter total. DWM is intentionally omitted because
+  Windows double-counts shared window surfaces there.
+- All VRAM table columns sort on heading click with ▲/▼ indicators; sorting survives
+  live snapshot updates. Overview metric cards now open their matching pages.
+- Models and leases are separate pages with separate navigation entries.
+- Settings gained an Updates block: persisted Auto-update toggle (startup + every 6
+  hours), manual "Проверить обновления" and "Установить обновление". Updates come from
+  GitHub Releases through the standard library; installation is allowed only from a
+  clean, tracked `main` branch and never overwrites local feature work. A hidden
+  restart helper restarts registered daemon/UI tasks and reopens the window.
+- Manual window launch now waits for the Tk event loop before revealing the fully
+  rendered dashboard, avoiding a blank black Tk window flash.
+
 ## 2.1.0 — 2026-12-27
 
 - Added `ui/gpu_guard_ui.py`: a dark desktop dashboard built with stdlib Tkinter

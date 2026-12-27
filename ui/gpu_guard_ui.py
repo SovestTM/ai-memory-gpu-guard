@@ -11,6 +11,7 @@ import ctypes
 import ctypes.wintypes as wt
 from datetime import datetime
 import hashlib
+import json
 import os
 from pathlib import Path
 import queue
@@ -29,6 +30,7 @@ ROOT_DIR = UI_DIR.parent
 ASSETS = UI_DIR / "assets"
 sys.path.insert(0, str(ROOT_DIR / "client"))
 import gpu_guard_client as guard  # noqa: E402
+import updater  # noqa: E402
 
 # Palette: cool dark slate with a single warm status accent.
 BG = "#0B1220"
@@ -615,6 +617,12 @@ class GpuGuardApp:
         self.current_page = "overview"
         self.settings_initialized = False
         self.settings_dirty = False
+        self.ui_settings_path = guard.runtime_dir() / "ui-settings.json"
+        self.auto_update_enabled = False
+        self.update_checking = False
+        self.update_installing = False
+        self.update_result: dict | None = None
+        self._load_update_settings()
         self.toast_token = 0
         self._last_log_sig = None
         self.status_accent = SLATE
@@ -627,6 +635,8 @@ class GpuGuardApp:
         self.poll_stop = threading.Event()
         threading.Thread(target=self._poll_loop, name="GpuGuardUiPoll", daemon=True).start()
         self.root.after(80, self._drain_queue)
+        self.root.after(5000, self._startup_update_check)
+        self.root.after(6 * 60 * 60 * 1000, self._auto_update_tick)
         if self.show_event:
             self.root.after(150, self._poll_show_event)
         if minimized:
@@ -998,6 +1008,7 @@ class GpuGuardApp:
         self.var_delay = tk.StringVar(value="5")
         self.var_watch = tk.StringVar(value="")
         self.var_exclude = tk.StringVar(value="")
+        self.var_auto_update = tk.BooleanVar(value=self.auto_update_enabled)
 
         def check(row, text, desc, variable):
             cb = tk.Checkbutton(body, text=text, variable=variable, font=self.fonts["body"], fg=TEXT, bg=CARD,
@@ -1032,6 +1043,24 @@ class GpuGuardApp:
         self.settings_status.pack(side="left", padx=(14, 0))
         tk.Label(body, text="Настройки сохраняются в settings.json и переживают перезапуск арбитра. Интервал опроса монитора применяется после перезапуска задачи.",
                  font=self.fonts["small"], fg=SUBTLE, bg=CARD, wraplength=760, justify="left").grid(row=13, column=0, columnspan=2, sticky="w", pady=(18, 0))
+        tk.Frame(body, bg=BORDER, height=1).grid(row=14, column=0, columnspan=2, sticky="ew", pady=(12, 8))
+        update_row = tk.Frame(body, bg=CARD)
+        update_row.grid(row=15, column=0, columnspan=2, sticky="ew")
+        self.auto_update_check = tk.Checkbutton(
+            update_row, text="Автообновление", variable=self.var_auto_update, font=self.fonts["body"],
+            fg=TEXT, bg=CARD, activebackground=CARD, activeforeground=TEXT, selectcolor=BG,
+            highlightthickness=0, bd=0, anchor="w", padx=0, pady=4, cursor="hand2",
+            command=self._toggle_auto_update,
+        )
+        self.auto_update_check.pack(side="left")
+        self.update_install_button = self._button(update_row, "Установить обновление", self._manual_install_update, primary=False)
+        self.update_install_button.pack(side="right")
+        self.update_install_button.configure(state="disabled")
+        self.update_check_button = self._button(update_row, "Проверить обновления", lambda: self._check_updates(auto=False), primary=False)
+        self.update_check_button.pack(side="right", padx=(0, 8))
+        self.update_status = tk.Label(body, text="", font=self.fonts["small"], fg=MUTED, bg=CARD, wraplength=760, justify="left")
+        self.update_status.grid(row=16, column=0, columnspan=2, sticky="w", pady=(7, 0))
+        self._show_update_idle_status()
 
     # ── data / polling ──
     def _poll_loop(self) -> None:
@@ -1070,6 +1099,12 @@ class GpuGuardApp:
                     self.save_button.configure(state="normal")
                     self.pause_button.configure(state="normal")
                     self.toast("Арбитр не ответил: " + str(item[1])[:120], "red")
+                elif kind == "update_check":
+                    self.update_checking = False
+                    self._handle_update_check(item[1], bool(item[2]))
+                elif kind == "update_install":
+                    self.update_installing = False
+                    self._handle_update_install(item[1])
         except queue.Empty:
             pass
         if self.running:
@@ -1190,6 +1225,153 @@ class GpuGuardApp:
                 return
             widget = getattr(widget, "master", None)
         self._close_about()
+
+    def _load_update_settings(self) -> None:
+        try:
+            data = json.loads(self.ui_settings_path.read_text(encoding="utf-8"))
+            self.auto_update_enabled = bool(data.get("autoUpdate", False))
+        except (OSError, ValueError):
+            self.auto_update_enabled = False
+
+    def _save_update_settings(self) -> None:
+        try:
+            self.ui_settings_path.parent.mkdir(parents=True, exist_ok=True)
+            self.ui_settings_path.write_text(
+                json.dumps({"autoUpdate": bool(self.auto_update_enabled)}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            if hasattr(self, "update_status"):
+                self.update_status.configure(text=f"Не удалось сохранить настройку: {exc}", fg=RED)
+
+    def _show_update_idle_status(self) -> None:
+        if not hasattr(self, "update_status"):
+            return
+        if self.auto_update_enabled:
+            text = "Автообновление включено · проверка при запуске и каждые 6 часов"
+        else:
+            text = "Автообновление выключено · проверку можно запустить вручную"
+        self.update_status.configure(text=text, fg=MUTED)
+
+    def _toggle_auto_update(self) -> None:
+        self.auto_update_enabled = bool(self.var_auto_update.get())
+        self._save_update_settings()
+        self._show_update_idle_status()
+        if self.auto_update_enabled:
+            self.root.after(250, lambda: self._check_updates(auto=True))
+
+    def _startup_update_check(self) -> None:
+        if self.running and self.auto_update_enabled:
+            self._check_updates(auto=True)
+
+    def _auto_update_tick(self) -> None:
+        if not self.running:
+            return
+        if self.auto_update_enabled and not self.update_checking and not self.update_installing:
+            self._check_updates(auto=True)
+        self.root.after(6 * 60 * 60 * 1000, self._auto_update_tick)
+
+    def _check_updates(self, auto: bool = False) -> None:
+        if self.update_checking or self.update_installing:
+            return
+        self.update_checking = True
+        self.update_check_button.configure(state="disabled")
+        self.update_install_button.configure(state="disabled")
+        self.update_status.configure(text="Проверяю обновления на GitHub…", fg=MUTED)
+
+        def work():
+            result = updater.check_for_update(ROOT_DIR, APP_VERSION)
+            self.queue.put(("update_check", result, auto))
+
+        threading.Thread(target=work, name="GpuGuardUpdateCheck", daemon=True).start()
+
+    def _handle_update_check(self, res: dict, auto: bool) -> None:
+        self.update_checking = False
+        self.update_check_button.configure(state="normal")
+        if not res.get("ok"):
+            self.update_status.configure(
+                text="Не удалось проверить обновления: " + str(res.get("error") or "неизвестная ошибка")[:180],
+                fg=RED,
+            )
+            self.update_install_button.configure(state="disabled")
+            return
+        self.update_result = res
+        latest = str(res.get("latest_version") or "")
+        current = str(res.get("current_version") or APP_VERSION)
+        available = bool(res.get("update_available"))
+        can_update = bool(res.get("can_update"))
+        if not available:
+            self.update_install_button.configure(state="disabled")
+            if updater.version_is_newer(current, latest):
+                text = f"Установлена более новая версия {current} (последний релиз {latest})"
+            else:
+                text = f"Установлена последняя версия {current}"
+            self.update_status.configure(text=text, fg=GREEN)
+            return
+        if not can_update:
+            reason = str(res.get("reason") or "установка недоступна")
+            self.update_status.configure(
+                text=f"Доступно обновление {latest}, но {reason} — установка недоступна.",
+                fg=AMBER,
+            )
+            self.update_install_button.configure(state="disabled")
+            return
+        self.update_install_button.configure(state="normal")
+        self.update_status.configure(text=f"Доступно обновление {latest}. Можно установить.", fg=AMBER)
+        if auto and self.auto_update_enabled:
+            if self.snapshot and (self.snapshot.get("held") or self.snapshot.get("evictionInProgress")):
+                self.update_status.configure(
+                    text=f"Доступно обновление {latest}. Установлю после завершения GPU-задачи.",
+                    fg=AMBER,
+                )
+                self.root.after(60000, self._retry_auto_update)
+            else:
+                self._install_update(auto=True)
+
+    def _retry_auto_update(self) -> None:
+        if self.running and self.auto_update_enabled and not self.update_checking and not self.update_installing:
+            self._check_updates(auto=True)
+
+    def _manual_install_update(self) -> None:
+        self._install_update(auto=False)
+
+    def _install_update(self, auto: bool = False) -> None:
+        if self.update_installing or not self.update_result:
+            return
+        if not self.update_result.get("update_available") or not self.update_result.get("can_update"):
+            return
+        tag = str(self.update_result.get("tag") or "")
+        latest = str(self.update_result.get("latest_version") or tag)
+        self.update_installing = True
+        self.update_check_button.configure(state="disabled")
+        self.update_install_button.configure(state="disabled")
+        self.update_status.configure(text=f"Устанавливаю обновление {latest}…", fg=BLUE)
+
+        def work():
+            result = updater.install_update(ROOT_DIR, tag)
+            self.queue.put(("update_install", result))
+
+        threading.Thread(target=work, name="GpuGuardUpdateInstall", daemon=True).start()
+
+    def _handle_update_install(self, res: dict) -> None:
+        self.update_installing = False
+        if not res.get("ok"):
+            self.update_status.configure(
+                text="Не удалось установить обновление: " + str(res.get("error") or "неизвестная ошибка")[:200],
+                fg=RED,
+            )
+            self.update_check_button.configure(state="normal")
+            return
+        self.update_status.configure(text="Обновление установлено. Перезапускаю GPU Guard…", fg=GREEN)
+        started = updater.launch_restart_helper(guard.runtime_dir())
+        if not started:
+            self.update_status.configure(
+                text="Обновление установлено. Закройте и снова откройте GPU Guard.",
+                fg=GREEN,
+            )
+            self.update_check_button.configure(state="normal")
+            return
+        self.root.after(900, self.quit_app)
 
     def show_window(self) -> None:
         self.root.deiconify()
