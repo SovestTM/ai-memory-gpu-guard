@@ -678,7 +678,7 @@ class GpuGuardApp:
         tk.Frame(self.sidebar, bg=BORDER, height=1).pack(fill="x", padx=22, pady=(18, 16))
         self.nav_items: dict[str, tk.Button] = {}
         self.nav_bars: dict[str, tk.Frame] = {}
-        for key, label in [("overview", "Обзор"), ("vram", "Видеопамять"), ("models", "Модели и аренды"), ("journal", "Журнал"), ("settings", "Настройки")]:
+        for key, label in [("overview", "Обзор"), ("vram", "Видеопамять"), ("models", "Модели"), ("leases", "Аренды"), ("journal", "Журнал"), ("settings", "Настройки")]:
             row = tk.Frame(self.sidebar, bg=SIDEBAR)
             row.pack(fill="x", padx=(0, 12), pady=2)
             bar = tk.Frame(row, bg=SIDEBAR, width=3, height=38)
@@ -719,11 +719,12 @@ class GpuGuardApp:
             self.nav_items[name].configure(bg=CARD if active else SIDEBAR, fg=TEXT if active else MUTED)
             self.nav_bars[name].configure(bg=self.status_accent if active else SIDEBAR)
         self.current_page = key
-        self.page_title.configure(text={"overview": "Обзор", "vram": "Видеопамять", "models": "Модели и аренды", "journal": "Журнал событий", "settings": "Настройки"}[key])
+        self.page_title.configure(text={"overview": "Обзор", "vram": "Видеопамять", "models": "Модели", "leases": "Аренды", "journal": "Журнал событий", "settings": "Настройки"}[key])
         self.page_subtitle.configure(text={
             "overview": "Что сейчас происходит с видеопамятью",
             "vram": "Кто занимает видеокарту и как считаются цифры",
-            "models": "Автообнаружение без ручного списка моделей",
+            "models": "Какие ИИ-модели найдены и находятся в видеопамяти",
+            "leases": "Короткоживущие GPU-воркеры, получившие допуск",
             "journal": "Что арбитр сделал и почему",
             "settings": "Параметры сохраняются между перезапусками",
         }[key])
@@ -764,11 +765,12 @@ class GpuGuardApp:
         self.content = tk.Frame(self.main, bg=BG)
         self.content.pack(fill="both", expand=True, padx=30, pady=(0, 24))
         self.pages: dict[str, tk.Frame] = {}
-        for key in ("overview", "vram", "models", "journal", "settings"):
+        for key in ("overview", "vram", "models", "leases", "journal", "settings"):
             self.pages[key] = tk.Frame(self.content, bg=BG)
         self._build_overview(self.pages["overview"])
         self._build_vram(self.pages["vram"])
         self._build_models(self.pages["models"])
+        self._build_leases(self.pages["leases"])
         self._build_journal(self.pages["journal"])
         self._build_settings(self.pages["settings"])
         self.toast_label = tk.Label(self.root, text="", font=self.fonts["button"], bg=CARD_ALT, fg=TEXT, padx=18, pady=10)
@@ -810,7 +812,7 @@ class GpuGuardApp:
             foot_label.pack(anchor="w", padx=18, pady=(0, 15))
             self.metric_values[key] = value
             self.metric_foot[key] = foot_label
-            target_page = {"vram": "vram", "models": "models", "leases": "models"}.get(key)
+            target_page = {"vram": "vram", "models": "models", "leases": "leases"}.get(key)
             if target_page:
                 for widget in (card, title_label, value, foot_label):
                     widget.configure(cursor="hand2")
@@ -918,6 +920,8 @@ class GpuGuardApp:
         tk.Label(providers, text="Под управлением интеграций", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(anchor="w", padx=22, pady=(17, 4))
         self.providers_body = tk.Frame(providers, bg=CARD)
         self.providers_body.pack(fill="x", padx=22, pady=(4, 16))
+
+    def _build_leases(self, page: tk.Frame) -> None:
         leases = self._card(page)
         leases.pack(fill="both", expand=True)
         tk.Label(leases, text="Аренды GPU для коротких задач", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(anchor="w", padx=22, pady=(17, 4))
@@ -1578,7 +1582,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="GPU Guard desktop dashboard and tray")
     parser.add_argument("--runtime-dir", default="")
     parser.add_argument("--minimized", action="store_true", help="start in notification area without opening the window")
-    parser.add_argument("--page", choices=("overview", "vram", "models", "journal", "settings"), default="overview", help="initial window page")
+    parser.add_argument("--page", choices=("overview", "vram", "models", "leases", "journal", "settings"), default="overview", help="initial window page")
     args = parser.parse_args()
     if args.runtime_dir:
         os.environ["GPU_GUARD_RUNTIME_DIR"] = str(Path(args.runtime_dir).expanduser())
