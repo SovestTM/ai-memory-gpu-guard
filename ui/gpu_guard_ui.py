@@ -46,6 +46,29 @@ BLUE = "#60A5FA"
 SLATE = "#94A3B8"
 FONT = "Segoe UI"
 FONT_MONO = "Cascadia Mono"
+APP_USER_MODEL_ID = "SovestTM.GPUGuard.Desktop"
+
+
+def register_app_identity() -> None:
+    """Register the friendly name and icon for the process AppUserModelID."""
+    if os.name != "nt":
+        return
+    try:
+        import winreg
+    except ImportError:
+        return
+    try:
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER,
+            rf"Software\Classes\AppUserModelId\{APP_USER_MODEL_ID}",
+            0,
+            winreg.KEY_SET_VALUE,
+        ) as key:
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "GPU Guard")
+            winreg.SetValueEx(key, "IconUri", 0, winreg.REG_SZ, str(ASSETS / "app.png"))
+            winreg.SetValueEx(key, "ShowInSettings", 0, winreg.REG_DWORD, 1)
+    except OSError:
+        pass
 
 
 def register_tray_notification_identity(executable: str | None = None) -> int:
@@ -278,8 +301,6 @@ class NativeTray:
                 self._apply_icon(state)
 
     def notify(self, title: str, text: str) -> None:
-        # The header reads DisplayName for the generated tray identity, so
-        # brand it before Windows shows the first balloon of this run.
         ensure_tray_notification_identity()
         self._apply_icon(self.state, info=(title, text))
 
@@ -1117,7 +1138,8 @@ def main() -> int:
             pass
         try:
             # Own taskbar identity: do not inherit Python's icon/grouping.
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("SovestTM.GPUGuard.Desktop")
+            register_app_identity()
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
         except Exception:
             pass
     mutex_handle = None
