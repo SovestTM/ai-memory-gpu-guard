@@ -341,7 +341,7 @@ class NativeTray:
         self.user32.AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, "GPU Guard")
         self.user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         self.user32.AppendMenuW(menu, MF_STRING, 1, "Открыть окно")
-        self.user32.AppendMenuW(menu, MF_STRING, 2, "Возобновить охрану" if self.paused else "Приостановить охрану")
+        self.user32.AppendMenuW(menu, MF_STRING, 2, "Возобновить контроль" if self.paused else "Приостановить контроль")
         self.user32.AppendMenuW(menu, MF_STRING, 3, "Настройки…")
         self.user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         self.user32.AppendMenuW(menu, MF_STRING, 4, "Выход")
@@ -423,13 +423,13 @@ def human_log(lines: list[str]) -> list[tuple[str, str, str]]:
         elif body.startswith("[bridge] evicted "):
             text, level = "DSH Whisper выгружен из видеопамяти", "amber"
         elif body.startswith("[arbiter] RELEASE:"):
-            text, level = "Игровые приложения завершились — возвращаю модели", "green"
+            text, level = "Приложения освободили GPU — возвращаю модели", "green"
         elif body.startswith("[bridge] restored availability"):
             text, level = "DSH Whisper снова готов к работе", "green"
         elif body.startswith("[evict] Jan ") and "method=tray-quit-graceful" in body:
             text, level = "Jan/Qwen закрыт штатно и сохранил кэш", "muted"
         elif body.startswith("[evict] Jan "):
-            text, level = "Jan/Qwen закрыт аварийно, чтобы игра получила VRAM", "amber"
+            text, level = "Jan/Qwen закрыт аварийно, чтобы другое приложение получило VRAM", "amber"
         elif body.startswith("[restore] Jan relaunched"):
             text, level = "Jan перезапущен, Qwen возвращается", "green"
         elif "auto-relaunch skipped" in body:
@@ -449,9 +449,9 @@ def human_log(lines: list[str]) -> list[tuple[str, str, str]]:
             text, level = f"Арбитр запущен · версия {vm.group(1) if vm else ''}", "green"
         elif body.startswith("[arbiter] config updated:"):
             if "enabled=False" in body:
-                text, level = "Охрана приостановлена", "amber"
+                text, level = "Контроль приостановлен", "amber"
             elif "enabled=True" in body and "persisted=True" in body:
-                text, level = "Охрана возобновлена", "green"
+                text, level = "Контроль возобновлён", "green"
             elif "persisted=True" in body:
                 text, level = "Настройки сохранены", "green"
             else:
@@ -639,14 +639,14 @@ class GpuGuardApp:
         inner.pack(fill="x", padx=24, pady=22)
         self.hero_dot = tk.Label(inner, text="●", font=(FONT, 34), fg=GREEN, bg=CARD)
         self.hero_dot.pack(side="left", padx=(0, 16))
+        self.hero_badge = tk.Label(inner, text="ПОДКЛЮЧЕНИЕ", font=(FONT, 8, "bold"), fg=MUTED, bg=CARD_ALT, padx=12, pady=6)
+        self.hero_badge.pack(side="right", anchor="n")
         texts = tk.Frame(inner, bg=CARD)
         texts.pack(side="left", fill="x", expand=True)
         self.hero_title = tk.Label(texts, text="Подключение к арбитру…", font=(FONT, 21, "bold"), fg=TEXT, bg=CARD)
         self.hero_title.pack(anchor="w")
-        self.hero_subtitle = tk.Label(texts, text="Проверяю локальный API", font=self.fonts["body"], fg=MUTED, bg=CARD, justify="left", wraplength=700)
+        self.hero_subtitle = tk.Label(texts, text="Проверяю локальный API", font=self.fonts["body"], fg=MUTED, bg=CARD, justify="left", wraplength=620)
         self.hero_subtitle.pack(anchor="w", pady=(5, 0))
-        self.hero_badge = tk.Label(inner, text="ПОДКЛЮЧЕНИЕ", font=(FONT, 8, "bold"), fg=MUTED, bg=CARD_ALT, padx=12, pady=6)
-        self.hero_badge.pack(side="right", anchor="n")
         metrics = tk.Frame(page, bg=BG)
         metrics.pack(fill="x", pady=14)
         metrics.grid_columnconfigure(0, weight=1, uniform="m")
@@ -669,7 +669,7 @@ class GpuGuardApp:
             self.metric_foot[key] = foot_label
         actions = tk.Frame(page, bg=BG)
         actions.pack(fill="x", pady=(0, 14))
-        self.pause_button = self._button(actions, "Приостановить охрану", self.toggle_guard, primary=False)
+        self.pause_button = self._button(actions, "Приостановить контроль", self.toggle_guard, primary=False)
         self.pause_button.pack(side="left")
         self._button(actions, "Настройки", lambda: self._show_page("settings")).pack(side="left", padx=(10, 0))
         self._button(actions, "Открыть журнал", lambda: self._show_page("journal")).pack(side="left", padx=(10, 0))
@@ -754,8 +754,8 @@ class GpuGuardApp:
             cb.grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 0))
             tk.Label(body, text=desc, font=self.fonts["small"], fg=MUTED, bg=CARD).grid(row=row + 1, column=0, columnspan=2, sticky="w", padx=(24, 0), pady=(0, 10))
 
-        check(0, "Охрана видеопамяти включена", "Снимай галочку только если хочешь временно разрешить моделям занимать GPU.", self.var_enabled)
-        check(2, "Режим наблюдения (dry run)", "Арбитр увидит игры и покажет их в журнале, но не будет выгружать модели.", self.var_dry)
+        check(0, "Контроль видеопамяти включён", "Снимай галочку только если хочешь временно разрешить моделям занимать GPU.", self.var_enabled)
+        check(2, "Режим наблюдения (dry run)", "Арбитр увидит GPU-приложения и покажет их в журнале, но не будет выгружать модели.", self.var_dry)
 
         def field(row, label, desc, variable, width=14):
             tk.Label(body, text=label, font=self.fonts["body"], fg=TEXT, bg=CARD).grid(row=row, column=0, sticky="w", pady=(2, 0))
@@ -767,10 +767,10 @@ class GpuGuardApp:
             entry.bind("<KeyRelease>", lambda _e: setattr(self, "settings_dirty", True))
             return entry
 
-        field(4, "Порог памяти процесса, МиБ", "Новое приложение считается игрой, если заняло столько выделенной VRAM. По умолчанию 384.", self.var_threshold)
-        field(6, "Пауза перед возвратом, секунд", "Сколько подождать после выхода игры, прежде чем вернуть модели. По умолчанию 5.", self.var_delay)
-        field(8, "Дополнительные игры, EXE", "Через запятую. Например: MyGame.exe, launcher*.exe. Они выгружают модели сразу.", self.var_watch, width=66)
-        field(10, "Исключения, EXE", "Через запятую. Эти программы никогда не считаются игрой: Moonlight.exe, obs64.exe.", self.var_exclude, width=66)
+        field(4, "Порог памяти процесса, МиБ", "Арбитр считает приложение активным, если оно заняло столько выделенной VRAM. По умолчанию 384.", self.var_threshold)
+        field(6, "Пауза перед возвратом, секунд", "Сколько подождать после завершения приложения, прежде чем вернуть модели. По умолчанию 5.", self.var_delay)
+        field(8, "Дополнительные приложения, EXE", "Через запятую. Например: MyGame.exe, blender.exe. Они выгружают модели сразу.", self.var_watch, width=66)
+        field(10, "Исключения, EXE", "Через запятую. Эти программы арбитр не считает GPU-приложениями: Moonlight.exe, obs64.exe.", self.var_exclude, width=66)
         actions = tk.Frame(body, bg=CARD)
         actions.grid(row=12, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         self.save_button = self._button(actions, "Сохранить настройки", self.save_settings, primary=True)
@@ -899,7 +899,7 @@ class GpuGuardApp:
         if not self.snapshot or self.action_pending:
             return
         enabled = bool((self.snapshot.get("config") or {}).get("enabled", True))
-        self._post_config({"persist": True, "enabled": not enabled}, "Охрана возобновлена" if not enabled else "Охрана приостановлена")
+        self._post_config({"persist": True, "enabled": not enabled}, "Контроль возобновлён" if not enabled else "Контроль приостановлен")
 
     # ── settings form ──
     def _load_settings_from_snapshot(self) -> None:
@@ -985,8 +985,8 @@ class GpuGuardApp:
         version = snap.get("version", "")
         accent, badge, tray_state, tray_tip = GREEN, "", "green", ""
         if not enabled:
-            title, subtitle, accent, badge, tray_state = "Охрана приостановлена", "Модели сейчас не выгружаются. Нажми «Возобновить охрану», когда будешь готов.", SLATE, "ПАУЗА", "slate"
-            tray_tip = "GPU Guard — охрана приостановлена"
+            title, subtitle, accent, badge, tray_state = "Контроль приостановлен", "Модели сейчас не выгружаются. Нажми «Возобновить контроль», когда будешь готов.", SLATE, "ПАУЗА", "slate"
+            tray_tip = "GPU Guard — контроль приостановлен"
         elif monitor != "running":
             if monitor in ("starting", "restarting"):
                 title, subtitle, accent, badge, tray_state = "Арбитр запускается…", "Монитор GPU скоро начнёт наблюдение.", BLUE, "ЗАПУСК", "slate"
@@ -994,7 +994,7 @@ class GpuGuardApp:
                 title, subtitle, accent, badge, tray_state = "Монитор GPU недоступен", "Проверь журнал и задачу AI-Memory-GpuGuard. Новые GPU-модели не запускаются, пока монитор не восстановится.", RED, "ВНИМАНИЕ", "red"
             tray_tip = f"GPU Guard — {title.lower()}"
         elif held:
-            title, subtitle, accent, badge, tray_state = "GPU удерживается приложением", f"Сейчас: {reason}. Модели выгружены, новые GPU-модели ждут освобождения видеокарты.", AMBER, "УДЕРЖАНИЕ", "amber"
+            title, subtitle, accent, badge, tray_state = "Видеокарта занята приложением", f"Сейчас: {reason}. Модели выгружены — новые ИИ-модели подождут освобождения видеокарты.", AMBER, "УДЕРЖАНИЕ", "amber"
             if snap.get("evictionInProgress"):
                 subtitle = f"Сейчас: {reason}. Освобождаю видеопамять…"
             tray_tip = f"GPU Guard — GPU занята: {reason}"[:127]
@@ -1002,8 +1002,13 @@ class GpuGuardApp:
             title, subtitle, accent, badge, tray_state = "Режим наблюдения", "Арбитр замечает GPU-приложения и пишет их в журнал, но никого не выгружает.", BLUE, "DRY RUN", "green"
             tray_tip = "GPU Guard — режим наблюдения"
         else:
-            title, subtitle, accent, badge = "Видеопамять свободна", "Всё спокойно. Запускай игру — арбитр сам освободит VRAM, а после выхода вернёт модели.", GREEN, "ЗАЩИТА АКТИВНА"
-            tray_tip = f"GPU Guard — свободна · моделей: {len(models)} · аренд: {len(leases)}"
+            title = "Видеокарта под контролем"
+            if models:
+                subtitle = "Модели и приложения занимают видеопамять — это нормально. Когда GPU понадобится другому приложению, арбитр освободит память и вернёт модели после его завершения."
+            else:
+                subtitle = "Модели сейчас не загружены. Когда GPU понадобится приложению, арбитр освободит память и снова разрешит моделям загрузку после его завершения."
+            accent, badge = GREEN, "КОНТРОЛЬ АКТИВЕН"
+            tray_tip = f"GPU Guard — под контролем · моделей: {len(models)} · аренд: {len(leases)}"
         self.status_accent = accent
         self.hero_dot.configure(fg=accent)
         self.hero_title.configure(text=title)
@@ -1015,8 +1020,8 @@ class GpuGuardApp:
         version_text = f"Арбитр {version}"
         if self.sync_label.cget("text") != version_text:
             self.sync_label.configure(text=version_text)
-        self.pause_button.configure(text="Приостановить охрану" if enabled else "Возобновить охрану", state="disabled" if self.action_pending else "normal")
-        self.overview_note.configure(text="Настройки сохраняются на диск" if enabled else "Охрана не выгружает модели")
+        self.pause_button.configure(text="Приостановить контроль" if enabled else "Возобновить контроль", state="disabled" if self.action_pending else "normal")
+        self.overview_note.configure(text="Настройки сохраняются на диск" if enabled else "Контроль не выгружает модели")
         self._paint_nav_accent()
         if self.tray:
             self.tray.set_state(tray_state, tray_tip, paused=not enabled)
@@ -1058,7 +1063,7 @@ class GpuGuardApp:
         self.models_count.configure(text=f"{len(models)} найдено")
         if not models:
             held = bool(snap.get("held"))
-            text = "Модели выгружены из видеопамяти — она свободна для игры." if held else "Активных GPU-моделей сейчас нет."
+            text = "Модели выгружены из видеопамяти — она свободна для другого приложения." if held else "Активных GPU-моделей сейчас нет."
             tk.Label(self.models_body, text=text, font=self.fonts["body"], fg=MUTED, bg=CARD).pack(anchor="w", pady=9)
         for m in models:
             row = tk.Frame(self.models_body, bg=CARD_ALT)

@@ -42,8 +42,8 @@ class UiHelperTests(unittest.TestCase):
             "2026-12-27T08:45:09.000Z [arbiter] start version=2.1.0 pid=1 port=49317 runtime=x",
         ]
         out = ui.human_log(rows)
-        self.assertEqual(out[0][1], "Охрана приостановлена")
-        self.assertEqual(out[1][1], "Охрана возобновлена")
+        self.assertEqual(out[0][1], "Контроль приостановлен")
+        self.assertEqual(out[1][1], "Контроль возобновлён")
         self.assertIn("2.1.0", out[2][1])
 
 
