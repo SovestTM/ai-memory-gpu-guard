@@ -46,6 +46,23 @@ class UiHelperTests(unittest.TestCase):
         self.assertEqual(out[1][1], "Контроль возобновлён")
         self.assertIn("2.1.0", out[2][1])
 
+    def test_journal_filters_and_search(self):
+        events = [
+            ("11:51:50", "GPU занята: python.exe (1374,9 МиБ GPU) — выгружаю модели", "amber"),
+            ("11:51:50", "DSH Whisper выгружен из видеопамяти", "amber"),
+            ("11:52:11", "Приложения освободили GPU — возвращаю модели", "green"),
+            ("11:47:43", "Контроль приостановлен", "amber"),
+            ("11:47:46", "Контроль возобновлён", "green"),
+            ("11:36:10", "Настройки обновлены", "muted"),
+            ("11:53:00", "Техническое замечание: monitor failed", "red"),
+        ]
+        self.assertEqual(len(ui.filter_journal_events(events, "gpu")), 3)
+        self.assertEqual(len(ui.filter_journal_events(events, "control")), 3)
+        self.assertEqual([e[1] for e in ui.filter_journal_events(events, "errors")], ["Техническое замечание: monitor failed"])
+        self.assertEqual([e[1] for e in ui.filter_journal_events(events, query="whisper")], ["DSH Whisper выгружен из видеопамяти"])
+        self.assertEqual([e[1] for e in ui.filter_journal_events(events, "control", "возобновлён")], ["Контроль возобновлён"])
+        self.assertEqual(ui.filter_journal_events(events, "gpu", "нет такого"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

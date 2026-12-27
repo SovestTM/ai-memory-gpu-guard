@@ -466,6 +466,33 @@ def human_log(lines: list[str]) -> list[tuple[str, str, str]]:
     return out
 
 
+JOURNAL_FILTERS = (("all", "Все"), ("gpu", "GPU"), ("control", "Контроль"), ("errors", "Ошибки"))
+
+
+def journal_category(text: str, level: str) -> str:
+    """Classify a human journal event for the quick filter chips."""
+    if level == "red":
+        return "errors"
+    lower = text.lower()
+    if any(word in lower for word in ("контроль", "настройк", "режим наблюдения", "арбитр запущен")):
+        return "control"
+    if any(word in lower for word in ("gpu", "видеопамят", "видеокарт", "vram", "модел", "аренд", "whisper", "jan", "qwen", "воркер")):
+        return "gpu"
+    return "other"
+
+
+def filter_journal_events(events: list[tuple[str, str, str]], category: str = "all", query: str = "") -> list[tuple[str, str, str]]:
+    needle = query.strip().lower()
+    filtered = []
+    for shown, text, level in events:
+        if category != "all" and journal_category(text, level) != category:
+            continue
+        if needle and needle not in f"{shown} {text}".lower():
+            continue
+        filtered.append((shown, text, level))
+    return filtered
+
+
 class GpuGuardApp:
     def __init__(self, root: tk.Tk, tray: NativeTray | None, minimized: bool = False, initial_page: str = "overview", show_event: int | None = None):
         self.root = root
@@ -477,6 +504,9 @@ class GpuGuardApp:
         self.connected = False
         self.last_snapshot_at = 0.0
         self.action_pending = False
+        self.journal_events: list[tuple[str, str, str]] = []
+        self.journal_filter = "all"
+        self.journal_query = tk.StringVar(value="")
         self.current_page = "overview"
         self.settings_initialized = False
         self.settings_dirty = False
@@ -713,6 +743,29 @@ class GpuGuardApp:
         head.pack(fill="x", padx=20, pady=(15, 8))
         tk.Label(head, text="Последние события", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(side="left")
         tk.Label(head, text="новые снизу", font=self.fonts["small"], fg=SUBTLE, bg=CARD).pack(side="right")
+        filters = tk.Frame(card, bg=CARD)
+        filters.pack(fill="x", padx=18, pady=(0, 10))
+        self.journal_filter_buttons: dict[str, tk.Button] = {}
+        for key, label in JOURNAL_FILTERS:
+            btn = tk.Button(
+                filters, text=label, font=self.fonts["small"], fg=MUTED, bg=CARD_ALT,
+                activebackground=BORDER, activeforeground=TEXT, relief="flat", bd=0,
+                highlightthickness=0, padx=11, pady=5, cursor="hand2",
+                command=lambda k=key: self._set_journal_filter(k),
+            )
+            btn.pack(side="left", padx=(0, 6))
+            self.journal_filter_buttons[key] = btn
+        self.journal_count = tk.Label(filters, text="", font=self.fonts["small"], fg=SUBTLE, bg=CARD)
+        self.journal_count.pack(side="left", padx=(8, 0))
+        search = tk.Entry(
+            filters, textvariable=self.journal_query, width=24, font=self.fonts["small"],
+            bg=CARD_ALT, fg=TEXT, insertbackground=TEXT, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=BORDER, highlightcolor=GREEN,
+        )
+        search.pack(side="right", padx=(7, 0), ipady=5)
+        tk.Label(filters, text="Поиск:", font=self.fonts["small"], fg=MUTED, bg=CARD).pack(side="right")
+        search.bind("<KeyRelease>", lambda _e: self._render_journal())
+        self._paint_journal_filters()
         wrap = tk.Frame(card, bg=CARD)
         wrap.pack(fill="both", expand=True, padx=16, pady=(0, 16))
         self.journal_text = tk.Text(wrap, bg=CARD, fg=TEXT, relief="flat", bd=0, highlightthickness=0, wrap="word",
@@ -1117,10 +1170,28 @@ class GpuGuardApp:
         except OSError:
             lines = []
         events = human_log([line.rstrip("\n") for line in lines])[-90:]
+        self.journal_events = events
+        self._render_journal()
+
+    def _set_journal_filter(self, category: str) -> None:
+        self.journal_filter = category
+        self._paint_journal_filters()
+        self._render_journal()
+
+    def _paint_journal_filters(self) -> None:
+        for key, btn in self.journal_filter_buttons.items():
+            selected = key == self.journal_filter
+            btn.configure(bg=BORDER if selected else CARD_ALT, fg=GREEN if selected else MUTED)
+
+    def _render_journal(self) -> None:
+        events = filter_journal_events(self.journal_events, self.journal_filter, self.journal_query.get())
+        self.journal_count.configure(text=f"Показано {len(events)} из {len(self.journal_events)}")
         self.journal_text.configure(state="normal")
         self.journal_text.delete("1.0", "end")
-        if not events:
+        if not self.journal_events:
             self.journal_text.insert("end", "Событий пока нет. Здесь появятся удержания GPU, возврат моделей и действия из окна.", "muted")
+        elif not events:
+            self.journal_text.insert("end", "Под этот фильтр ничего не подошло. Измени запрос или выбери «Все».", "muted")
         for shown, text, level in events:
             self.journal_text.insert("end", shown + "   ", "time")
             self.journal_text.insert("end", text + "\n", level)
