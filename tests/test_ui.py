@@ -63,6 +63,11 @@ class UiHelperTests(unittest.TestCase):
         self.assertEqual([e[1] for e in ui.filter_journal_events(events, "control", "возобновлён")], ["Контроль возобновлён"])
         self.assertEqual(ui.filter_journal_events(events, "gpu", "нет такого"), [])
 
+    def test_journal_sort_order_toggles(self):
+        events = [("11:00:00", "Первое", "muted"), ("11:01:00", "Второе", "muted")]
+        self.assertEqual([e[1] for e in ui.order_journal_events(events, False)], ["Первое", "Второе"])
+        self.assertEqual([e[1] for e in ui.order_journal_events(events, True)], ["Второе", "Первое"])
+
 
 if __name__ == "__main__":
     unittest.main()

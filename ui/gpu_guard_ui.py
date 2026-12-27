@@ -493,6 +493,10 @@ def filter_journal_events(events: list[tuple[str, str, str]], category: str = "a
     return filtered
 
 
+def order_journal_events(events: list[tuple[str, str, str]], newest_first: bool = False) -> list[tuple[str, str, str]]:
+    return list(reversed(events)) if newest_first else list(events)
+
+
 class GpuGuardApp:
     def __init__(self, root: tk.Tk, tray: NativeTray | None, minimized: bool = False, initial_page: str = "overview", show_event: int | None = None):
         self.root = root
@@ -507,6 +511,7 @@ class GpuGuardApp:
         self.journal_events: list[tuple[str, str, str]] = []
         self.journal_filter = "all"
         self.journal_query = tk.StringVar(value="")
+        self.journal_newest_first = False
         self.current_page = "overview"
         self.settings_initialized = False
         self.settings_dirty = False
@@ -742,7 +747,13 @@ class GpuGuardApp:
         head = tk.Frame(card, bg=CARD)
         head.pack(fill="x", padx=20, pady=(15, 8))
         tk.Label(head, text="Последние события", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(side="left")
-        tk.Label(head, text="новые снизу", font=self.fonts["small"], fg=SUBTLE, bg=CARD).pack(side="right")
+        self.journal_sort_button = tk.Button(
+            head, text="новые снизу ↓", font=self.fonts["small"], fg=MUTED, bg=CARD,
+            activebackground=CARD_ALT, activeforeground=TEXT, relief="flat", bd=0,
+            highlightthickness=0, padx=6, pady=2, cursor="hand2",
+            command=self._toggle_journal_order,
+        )
+        self.journal_sort_button.pack(side="right")
         filters = tk.Frame(card, bg=CARD)
         filters.pack(fill="x", padx=18, pady=(0, 10))
         self.journal_filter_buttons: dict[str, tk.Button] = {}
@@ -1178,6 +1189,10 @@ class GpuGuardApp:
         self._paint_journal_filters()
         self._render_journal()
 
+    def _toggle_journal_order(self) -> None:
+        self.journal_newest_first = not self.journal_newest_first
+        self._render_journal()
+
     def _paint_journal_filters(self) -> None:
         for key, btn in self.journal_filter_buttons.items():
             selected = key == self.journal_filter
@@ -1185,6 +1200,8 @@ class GpuGuardApp:
 
     def _render_journal(self) -> None:
         events = filter_journal_events(self.journal_events, self.journal_filter, self.journal_query.get())
+        events = order_journal_events(events, self.journal_newest_first)
+        self.journal_sort_button.configure(text="новые сверху ↑" if self.journal_newest_first else "новые снизу ↓")
         self.journal_count.configure(text=f"Показано {len(events)} из {len(self.journal_events)}")
         self.journal_text.configure(state="normal")
         self.journal_text.delete("1.0", "end")
@@ -1196,7 +1213,7 @@ class GpuGuardApp:
             self.journal_text.insert("end", shown + "   ", "time")
             self.journal_text.insert("end", text + "\n", level)
         self.journal_text.configure(state="disabled")
-        self.journal_text.see("end")
+        self.journal_text.see("1.0" if self.journal_newest_first else "end")
 
 
 def main() -> int:
