@@ -632,10 +632,11 @@ class GpuGuardApp:
         if minimized:
             self.root.withdraw()
         else:
-            # Render the complete dashboard while still hidden, then reveal it
-            # in one step: no blank black Tk window at startup.
+            # Render the complete dashboard while still hidden. Reveal it only
+            # once the Tk event loop is running, so Windows never maps a blank
+            # black top-level while widgets are still being painted.
             self.root.update_idletasks()
-            self.root.deiconify()
+            self.root.after(80, self.show_window)
 
     # ── window geometry ──
     def _setup_window(self) -> None:
