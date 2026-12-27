@@ -1,10 +1,17 @@
 [CmdletBinding()]
 param(
     [string]$TaskName = 'GpuGuard-Arbiter',
+    [string]$UiTaskName = 'GpuGuard-UI',
     [string]$RuntimeDir = (Join-Path $env:LOCALAPPDATA 'GpuGuard')
 )
 
 $ErrorActionPreference = 'Stop'
+$uiTask = Get-ScheduledTask -TaskName $UiTaskName -ErrorAction SilentlyContinue
+if ($null -ne $uiTask) {
+    Stop-ScheduledTask -TaskName $UiTaskName -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName $UiTaskName -Confirm:$false
+    Write-Output "Removed desktop tray task: $UiTaskName"
+}
 $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($null -ne $task) {
     Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue

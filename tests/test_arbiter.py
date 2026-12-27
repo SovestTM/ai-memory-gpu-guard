@@ -49,7 +49,7 @@ class DiscoveryTests(unittest.TestCase):
 class ArbiterStateTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="gpu-arbiter-test-")
-        self.a = daemon.Arbiter(Path(self.tmp.name), {"enabled": False, "releaseDelayMs": 0, "pollIntervalMs": 500}, port=1)
+        self.a = daemon.Arbiter(Path(self.tmp.name), {"enabled": True, "releaseDelayMs": 0, "pollIntervalMs": 500}, port=1)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -172,6 +172,23 @@ class ArbiterStateTests(unittest.TestCase):
         self.assertTrue(kwargs["creationflags"] & daemon.CREATE_NO_WINDOW)
         self.assertTrue(kwargs["startupinfo"].dwFlags & daemon.subprocess.STARTF_USESHOWWINDOW)
         self.assertEqual(kwargs["startupinfo"].wShowWindow, 0)  # SW_HIDE
+
+    def test_ui_settings_persist_and_win_over_bridge_defaults(self):
+        self.a.apply_config({"persist": True, "enabled": False, "releaseDelayMs": 7000})
+        self.assertFalse(self.a.config["enabled"])
+        self.assertIn("releaseDelayMs", self.a.persisted_config)
+        self.a.on_sample({"ok": True, "dedicatedBytes": 900 * MiB, "processes": [proc(999999, "ignored-game.exe", 900)]})
+        self.assertFalse(self.a.held)
+        # A fresh daemon reads settings.json; ordinary bridge defaults must not undo the UI choice.
+        restarted = daemon.Arbiter(Path(self.tmp.name), {"enabled": True, "releaseDelayMs": 5000}, port=1)
+        self.assertFalse(restarted.config["enabled"])
+        self.assertEqual(restarted.config["releaseDelayMs"], 7000)
+        restarted.apply_config({"enabled": True, "releaseDelayMs": 5000})
+        self.assertFalse(restarted.config["enabled"])
+        self.assertEqual(restarted.config["releaseDelayMs"], 7000)
+        restarted.apply_config({"persist": True, "enabled": True})
+        again = daemon.Arbiter(Path(self.tmp.name), {}, port=1)
+        self.assertTrue(again.config["enabled"])
 
 
 if __name__ == "__main__":

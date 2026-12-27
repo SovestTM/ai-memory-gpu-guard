@@ -5,6 +5,8 @@ param(
     [int]$Port = 49317,
     [int]$PollIntervalMs = 2000,
     [string]$PythonPath = '',
+    [string]$UiTaskName = 'GpuGuard-UI',
+    [switch]$NoUi,
     [switch]$NoStart
 )
 
@@ -14,6 +16,8 @@ $daemon = Join-Path $root 'daemon\gpu_guard_daemon.py'
 if (-not (Test-Path -LiteralPath $daemon -PathType Leaf)) { throw "Missing daemon: $daemon" }
 if (-not (Test-Path -LiteralPath (Join-Path $root 'monitor.ps1') -PathType Leaf)) { throw 'Missing monitor.ps1' }
 if (-not (Test-Path -LiteralPath (Join-Path $root 'daemon\jan_tray_quit.ps1') -PathType Leaf)) { throw 'Missing daemon\jan_tray_quit.ps1' }
+$ui = Join-Path $root 'ui\gpu_guard_ui.py'
+if (-not $NoUi -and -not (Test-Path -LiteralPath $ui -PathType Leaf)) { throw "Missing desktop UI: $ui" }
 
 if (-not $PythonPath) {
     $cmd = Get-Command pythonw.exe -ErrorAction SilentlyContinue
@@ -47,6 +51,15 @@ $description = 'AI-Memory GPU Guard: autonomous VRAM arbiter.'
 Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal `
     -Settings $settings -Description $description -Force | Out-Null
 Write-Output "Installed scheduled task: $TaskName"
+if (-not $NoUi) {
+    $uiArguments = '-X utf8 "{0}" --runtime-dir "{1}" --minimized' -f $ui, $RuntimeDir
+    $uiAction = New-ScheduledTaskAction -Execute $PythonPath -Argument $uiArguments -WorkingDirectory (Split-Path $ui)
+    Register-ScheduledTask -TaskName $UiTaskName -Action $uiAction -Trigger $trigger -Principal $principal `
+        -Settings $settings -Description 'AI-Memory GPU Guard: desktop dashboard and tray indicator.' -Force | Out-Null
+    Write-Output "Installed desktop tray task: $UiTaskName"
+} else {
+    Write-Output 'Desktop tray task skipped (-NoUi).'
+}
 Write-Output "Runtime directory: $RuntimeDir"
 Write-Output "Control endpoint: http://127.0.0.1:$Port (token stays in the runtime directory)"
 
@@ -62,4 +75,8 @@ if (-not $NoStart) {
     }
     if (-not $healthy) { throw "Task installed, but arbiter did not answer on port $Port. Check $TaskName in Task Scheduler and $RuntimeDir\gpu-guard.log" }
     Write-Output "Arbiter is running (PID $($health.pid), version $($health.version))."
+    if (-not $NoUi) {
+        Start-ScheduledTask -TaskName $UiTaskName
+        Write-Output "Desktop tray started: $UiTaskName."
+    }
 }

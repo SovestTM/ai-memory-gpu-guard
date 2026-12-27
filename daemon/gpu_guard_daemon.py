@@ -25,8 +25,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-VERSION = "2.0.3"
+VERSION = "2.1.0"
 DEFAULT_PORT = 49317
+PERSISTENT_KEYS = ("enabled", "dryRun", "minProcessMemoryMiB", "releaseDelayMs", "watchNames",
+                   "excludeNames", "includeDefaultExclusions", "restartJanOnRelease", "janGracefulTimeoutMs", "pollIntervalMs")
 MODULE_DIR = Path(__file__).resolve().parent
 MONITOR_SCRIPT = MODULE_DIR.parent / "monitor.ps1"
 JAN_TRAY_SCRIPT = MODULE_DIR / "jan_tray_quit.ps1"
@@ -333,7 +335,11 @@ class Arbiter:
     def __init__(self, runtime_dir: Path, raw_config: dict[str, Any] | None = None, port: int = DEFAULT_PORT):
         self.runtime = RuntimeFiles(runtime_dir)
         self.port = port
-        self.config = normalize_config(raw_config or {})
+        self.settings_path = runtime_dir / "settings.json"
+        self.persisted_config = self._load_persisted()
+        effective = dict(raw_config or {})
+        effective.update(self.persisted_config)
+        self.config = normalize_config(effective)
         self._lock = threading.RLock()
         self.leases: dict[str, dict[str, Any]] = {}
         self.revoked_leases: list[dict[str, Any]] = []
@@ -366,6 +372,15 @@ class Arbiter:
         self.runtime.log(f"[arbiter] start version={VERSION} pid={os.getpid()} port={port} runtime={runtime_dir}")
         self._publish()
 
+    def _load_persisted(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.settings_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {key: data[key] for key in PERSISTENT_KEYS if key in data}
+        except (OSError, ValueError):
+            pass
+        return {}
+
     @staticmethod
     def _default_jan_exe() -> str:
         candidate = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))) / "Programs" / "Jan" / "Jan-Desktop.exe"
@@ -380,14 +395,34 @@ class Arbiter:
     def apply_config(self, raw: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             previous = self.config
+            persist = raw.get("persist") is True
             merged = dict(previous)
-            for key in ("enabled", "dryRun", "minProcessMemoryMiB", "releaseDelayMs", "watchNames",
-                        "excludeNames", "includeDefaultExclusions", "restartJanOnRelease", "janGracefulTimeoutMs", "pollIntervalMs"):
+            updates = {}
+            for key in PERSISTENT_KEYS:
                 if key in raw:
-                    merged[key] = raw[key]
+                    if persist:
+                        self.persisted_config[key] = raw[key]
+                        updates[key] = raw[key]
+                    elif key not in self.persisted_config:
+                        merged[key] = raw[key]
+            if persist and updates:
+                try:
+                    self.runtime.write_json(self.settings_path, self.persisted_config)
+                except OSError as exc:
+                    self.runtime.log(f"[arbiter] settings save failed: {error_text(exc)}")
+            merged.update(updates)
             # JS normalizeConfig sends already merged exclusions; avoid duplicates only.
             self.config = normalize_config(merged)
-            self.runtime.log(f"[arbiter] config updated: dryRun={self.config['dryRun']} threshold={self.config['minProcessMemoryMiB']} release={self.config['releaseDelayMs']}ms")
+            if previous.get("enabled", True) and not self.config["enabled"]:
+                # Pausing releases an existing hold so models can return.
+                if self.held and not self.eviction_in_progress:
+                    self._release_locked()
+                self.tracked = {}
+                self.clear_since = None
+                self.monitor = "disabled"
+            elif not previous.get("enabled", True) and self.config["enabled"]:
+                self.monitor = "starting"
+            self.runtime.log(f"[arbiter] config updated: enabled={self.config['enabled']} dryRun={self.config['dryRun']} threshold={self.config['minProcessMemoryMiB']} release={self.config['releaseDelayMs']}ms persisted={persist}")
             self._publish()
             return self.config
 
@@ -491,6 +526,10 @@ class Arbiter:
     def on_sample(self, sample: dict[str, Any]) -> None:
         with self._lock:
             self.last_sample_at = time.time()
+            if not self.config["enabled"]:
+                self.monitor = "disabled"
+                self.tracked = {}
+                return
             if sample.get("ok") is not True:
                 message = str(sample.get("error") or "неизвестная ошибка счётчиков GPU")
                 if message != self.last_error:
@@ -766,6 +805,7 @@ class Arbiter:
                 "jan": {"restartPending": self.jan_restart_pending, "lazyRestore": self.jan_lazy_restore,
                         "lastAction": self.jan_last_action, "executable": self.jan_exe},
                 "providers": list(self.providers),
+                "persistedConfig": dict(self.persisted_config),
                 "config": {key: self.config[key] for key in ("enabled", "dryRun", "pollIntervalMs", "minProcessMemoryMiB", "releaseDelayMs",
                                                                "watchNames", "excludeNames", "restartJanOnRelease", "janGracefulTimeoutMs")},
                 "updatedAt": now_iso(),
@@ -869,6 +909,9 @@ class MonitorThread(threading.Thread):
             try:
                 for line in child.stdout:
                     if self.stop_event.is_set():
+                        break
+                    if not arb.config["enabled"]:
+                        arb.monitor = "disabled"
                         break
                     try:
                         arb.on_sample(json.loads(line))

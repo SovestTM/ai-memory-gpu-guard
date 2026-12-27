@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.1.0 — 2026-12-27
+
+- Added `ui/gpu_guard_ui.py`: a dark desktop dashboard built with stdlib Tkinter
+  and a native Windows notification-area icon via `Shell_NotifyIconW`/ctypes.
+  No third-party runtime dependencies. Original colored shield icons included.
+- Overview with live state, VRAM, discovered models, leases and quick actions;
+  Models; human-readable Journal; persistent Settings (pause, dry-run, memory
+  threshold, release delay, watched names, exclusions).
+- Closing the window hides it to the tray with a standard balloon notification.
+  Left click reopens; right-click menu can pause/resume, open settings or exit.
+- Daemon now persists GUI changes to `<runtime>/settings.json`; persisted choices
+  win over DSH bridge defaults and survive daemon restarts. Pausing releases an
+  existing hold. Added regression test — total 13 Python core tests.
+- Installer registers a separate `GpuGuard-UI` logon task (start minimized in
+  tray); `-NoUi` skips it. Uninstaller removes both tasks.
+- UI helper tests cover formatting, executable list parsing and human-readable
+  journal translation. Native tray callback, close-to-tray, single-instance
+  wake and live GUI actions were exercised on Windows 11.
+
 ## 2.0.3 — 2026-12-27
 
 - Headless hardening: PowerShell, taskkill and other helper processes now use

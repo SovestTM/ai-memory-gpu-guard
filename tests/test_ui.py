@@ -1,0 +1,51 @@
+"""Pure helper tests for the desktop dashboard (no window needs to be shown)."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "ui"))
+sys.path.insert(0, str(ROOT / "client"))
+import gpu_guard_ui as ui
+
+
+class UiHelperTests(unittest.TestCase):
+    def test_fmt_mib_is_human_and_russian(self):
+        self.assertEqual(ui.fmt_mib(1648.9), "1648,9 МиБ")
+        self.assertEqual(ui.fmt_mib(None), "—")
+
+    def test_executable_lists_are_normalized(self):
+        self.assertEqual(ui.parse_names(" TestGame.exe, launcher*.exe;\nMoonlight.exe , "), ["launcher*.exe", "moonlight.exe", "testgame.exe"])
+        self.assertEqual(ui.parse_names(""), [])
+
+    def test_technical_log_becomes_human_events(self):
+        rows = [
+            "2026-12-27T08:34:55.909Z [arbiter] HOLD detected cs2.exe (400.0 МиБ GPU)",
+            "2026-12-27T08:34:56.000Z [bridge] evicted dsh-voice-ru/whisper: cs2.exe (400.0 МиБ GPU)",
+            "2026-12-27T08:35:10.000Z [arbiter] RELEASE: foreground GPU applications exited",
+            "2026-12-27T08:35:11.000Z [bridge] restored availability for dsh-voice-ru/whisper",
+            "2026-12-27T08:35:12.000Z [arbiter] port 49317 unavailable: ignored noise",
+        ]
+        out = ui.human_log(rows)
+        self.assertEqual(len(out), 4)
+        self.assertEqual([level for _, _, level in out], ["amber", "amber", "green", "green"])
+        self.assertIn("cs2.exe", out[0][1])
+        self.assertIn("DSH Whisper", out[1][1])
+        self.assertIn("возвращаю модели", out[2][1])
+
+    def test_pause_and_settings_events_are_plain_russian(self):
+        rows = [
+            "2026-12-27T08:45:00.000Z [arbiter] config updated: enabled=False dryRun=False threshold=384.0 release=5000ms persisted=True",
+            "2026-12-27T08:45:05.000Z [arbiter] config updated: enabled=True dryRun=False threshold=420.0 release=6500ms persisted=True",
+            "2026-12-27T08:45:09.000Z [arbiter] start version=2.1.0 pid=1 port=49317 runtime=x",
+        ]
+        out = ui.human_log(rows)
+        self.assertEqual(out[0][1], "Охрана приостановлена")
+        self.assertEqual(out[1][1], "Охрана возобновлена")
+        self.assertIn("2.1.0", out[2][1])
+
+
+if __name__ == "__main__":
+    unittest.main()

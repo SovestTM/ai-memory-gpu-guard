@@ -1,0 +1,1076 @@
+#!/usr/bin/env python3
+"""GPU Guard desktop dashboard and native Windows tray indicator.
+
+The UI uses only Tkinter (stdlib) and Win32 APIs through ctypes. It talks to
+the local authenticated arbiter API; closing the window hides it to the tray.
+"""
+from __future__ import annotations
+
+import argparse
+import ctypes
+import ctypes.wintypes as wt
+from datetime import datetime
+import hashlib
+import os
+from pathlib import Path
+import queue
+import re
+import sys
+import threading
+import time
+import tkinter as tk
+from tkinter import font as tkfont
+from tkinter import ttk
+
+UI_DIR = Path(__file__).resolve().parent
+ROOT_DIR = UI_DIR.parent
+ASSETS = UI_DIR / "assets"
+sys.path.insert(0, str(ROOT_DIR / "client"))
+import gpu_guard_client as guard  # noqa: E402
+
+# Palette: cool dark slate with a single warm status accent.
+BG = "#0B1220"
+SIDEBAR = "#0F172A"
+CARD = "#111C2E"
+CARD_ALT = "#162338"
+BORDER = "#22314A"
+TEXT = "#F1F5F9"
+MUTED = "#94A3B8"
+SUBTLE = "#64748B"
+GREEN = "#34D399"
+GREEN_DARK = "#059669"
+AMBER = "#FBBF24"
+RED = "#F87171"
+RED_DARK = "#B91C1C"
+BLUE = "#60A5FA"
+SLATE = "#94A3B8"
+FONT = "Segoe UI"
+FONT_MONO = "Cascadia Mono"
+
+
+# ───────────────────────── native Windows notification-area icon ─────────────────────────
+
+if os.name == "nt":
+    WM_CLOSE = 0x0010
+    WM_DESTROY = 0x0002
+    WM_NULL = 0x0000
+    WM_APP = 0x8000
+    WM_LBUTTONUP = 0x0202
+    WM_LBUTTONDBLCLK = 0x0203
+    WM_RBUTTONUP = 0x0205
+    NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
+    NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 0x1, 0x2, 0x4, 0x10
+    NIIF_INFO = 0x1
+    MF_STRING, MF_SEPARATOR, MF_GRAYED, MF_DISABLED = 0x0, 0x800, 0x1, 0x2
+    TPM_RIGHTBUTTON, TPM_RETURNCMD = 0x2, 0x100
+    IMAGE_ICON, LR_LOADFROMFILE = 1, 0x10
+
+    class _GUID(ctypes.Structure):
+        _fields_ = [("Data1", wt.DWORD), ("Data2", wt.WORD), ("Data3", wt.WORD), ("Data4", ctypes.c_ubyte * 8)]
+
+    class _NOTIFYICONDATAW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT), ("uFlags", wt.UINT),
+            ("uCallbackMessage", wt.UINT), ("hIcon", wt.HANDLE), ("szTip", wt.WCHAR * 128),
+            ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD), ("szInfo", wt.WCHAR * 256),
+            ("uTimeoutOrVersion", wt.UINT), ("szInfoTitle", wt.WCHAR * 64), ("dwInfoFlags", wt.DWORD),
+            ("guidItem", _GUID), ("hBalloonIcon", wt.HANDLE),
+        ]
+
+    _WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+
+    class _WNDCLASSW(ctypes.Structure):
+        _fields_ = [
+            ("style", wt.UINT), ("lpfnWndProc", _WNDPROC), ("cbClsExtra", ctypes.c_int),
+            ("cbWndExtra", ctypes.c_int), ("hInstance", wt.HINSTANCE), ("hIcon", wt.HANDLE),
+            ("hCursor", wt.HANDLE), ("hbrBackground", wt.HANDLE), ("lpszMenuName", wt.LPCWSTR),
+            ("lpszClassName", wt.LPCWSTR),
+        ]
+
+    class _MSG(ctypes.Structure):
+        _fields_ = [("hwnd", wt.HWND), ("message", wt.UINT), ("wParam", wt.WPARAM), ("lParam", wt.LPARAM),
+                    ("time", wt.DWORD), ("pt", wt.POINT)]
+
+
+class NativeTray:
+    """Own hidden message window and a real Shell_NotifyIconW tray item."""
+
+    def __init__(self, commands: queue.Queue):
+        if os.name != "nt":
+            raise RuntimeError("Native tray is implemented for Windows")
+        self.commands = commands
+        self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        self.shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+        self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        for fn, argtypes, restype in [
+            (self.kernel32.GetModuleHandleW, [wt.LPCWSTR], wt.HMODULE),
+            (self.user32.RegisterClassW, [ctypes.POINTER(_WNDCLASSW)], wt.ATOM),
+            (self.user32.CreateWindowExW, [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+                                           ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID], wt.HWND),
+            (self.user32.DefWindowProcW, [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM], ctypes.c_ssize_t),
+            (self.user32.DestroyWindow, [wt.HWND], wt.BOOL),
+            (self.user32.RegisterWindowMessageW, [wt.LPCWSTR], wt.UINT),
+            (self.user32.LoadImageW, [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT], wt.HANDLE),
+            (self.user32.DestroyIcon, [wt.HICON], wt.BOOL),
+            (self.user32.GetSystemMetrics, [ctypes.c_int], ctypes.c_int),
+            (self.user32.CreatePopupMenu, [], wt.HMENU),
+            (self.user32.AppendMenuW, [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR], wt.BOOL),
+            (self.user32.SetForegroundWindow, [wt.HWND], wt.BOOL),
+            (self.user32.GetCursorPos, [ctypes.POINTER(wt.POINT)], wt.BOOL),
+            (self.user32.TrackPopupMenuEx, [wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, wt.HWND, wt.LPVOID], wt.BOOL),
+            (self.user32.DestroyMenu, [wt.HMENU], wt.BOOL),
+            (self.user32.PostMessageW, [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM], wt.BOOL),
+            (self.user32.PostQuitMessage, [ctypes.c_int], None),
+            (self.user32.GetMessageW, [ctypes.POINTER(_MSG), wt.HWND, wt.UINT, wt.UINT], wt.BOOL),
+            (self.user32.TranslateMessage, [ctypes.POINTER(_MSG)], wt.BOOL),
+            (self.user32.DispatchMessageW, [ctypes.POINTER(_MSG)], ctypes.c_ssize_t),
+            (self.user32.UnregisterClassW, [wt.LPCWSTR, wt.HINSTANCE], wt.BOOL),
+            (self.shell32.Shell_NotifyIconW, [wt.DWORD, ctypes.POINTER(_NOTIFYICONDATAW)], wt.BOOL),
+        ]:
+            fn.argtypes = argtypes
+            fn.restype = restype
+        self.hinst = self.kernel32.GetModuleHandleW(None)
+        self.class_name = f"GpuGuardTray_{os.getpid()}"
+        self.callback_message = WM_APP + 21
+        self.taskbar_created = self.user32.RegisterWindowMessageW("TaskbarCreated")
+        self.hwnd = None
+        self.nid = None
+        self.state = "slate"
+        self.paused = False
+        self.tooltip = "GPU Guard — подключение…"
+        self.hicon = None
+        self._ready = threading.Event()
+        self._init_error = None
+        self.thread = threading.Thread(target=self._message_loop, name="GpuGuardTray", daemon=True)
+        self.thread.start()
+        if not self._ready.wait(4):
+            raise OSError("Tray thread did not start")
+        if self._init_error:
+            raise OSError(f"Tray initialisation failed: {self._init_error}")
+
+    def _run_tray(self) -> None:
+        """Create and own the message-only window on the thread pumping its messages."""
+        try:
+            self._proc_ref = _WNDPROC(self._window_proc)
+            wc = _WNDCLASSW()
+            wc.lpfnWndProc = self._proc_ref
+            wc.hInstance = self.hinst
+            wc.lpszClassName = self.class_name
+            if not self.user32.RegisterClassW(ctypes.byref(wc)):
+                raise OSError("RegisterClassW failed")
+            hwnd_message = wt.HWND(-3)
+            self.hwnd = self.user32.CreateWindowExW(0, self.class_name, "GPU Guard tray", 0, 0, 0, 0, 0, hwnd_message, None, self.hinst, None)
+            if not self.hwnd:
+                raise OSError("CreateWindowExW failed")
+            self.nid = _NOTIFYICONDATAW()
+            self.nid.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
+            self.nid.hWnd = self.hwnd
+            self.nid.uID = 1
+            self.nid.uCallbackMessage = self.callback_message
+            self.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+            self._apply_icon("slate", add=True)
+        except Exception as exc:
+            self._init_error = exc
+            self._ready.set()
+            return
+        self._ready.set()
+        self._message_loop()
+
+    def _icon_path(self, state: str) -> str:
+        return str(ASSETS / f"tray-{state}.ico")
+
+    def _apply_icon(self, state: str, add: bool = False, info: tuple[str, str] | None = None) -> None:
+        cx = self.user32.GetSystemMetrics(49) or 16  # SM_CXSMICON
+        cy = self.user32.GetSystemMetrics(50) or 16
+        new_icon = self.user32.LoadImageW(None, self._icon_path(state), IMAGE_ICON, cx, cy, LR_LOADFROMFILE)
+        if not new_icon:
+            return
+        old_icon = self.hicon
+        self.hicon = new_icon
+        self.nid.hIcon = new_icon
+        self.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
+        self.nid.szTip = self.tooltip[:127]
+        if info:
+            self.nid.uFlags |= NIF_INFO
+            self.nid.szInfoTitle = info[0][:63]
+            self.nid.szInfo = info[1][:255]
+            self.nid.dwInfoFlags = NIIF_INFO
+        ok = self.shell32.Shell_NotifyIconW(NIM_ADD if add or not getattr(self, "_added", False) else NIM_MODIFY, ctypes.byref(self.nid))
+        if ok:
+            self._added = True
+        if old_icon and old_icon != new_icon:
+            self.user32.DestroyIcon(old_icon)
+
+    def set_state(self, state: str, tooltip: str, paused: bool = False) -> None:
+        self.paused = paused
+        self.tooltip = tooltip
+        if state != self.state or getattr(self, "_last_tip", None) != tooltip:
+            self.state = state
+            self._last_tip = tooltip
+            if getattr(self, "_added", False):
+                self._apply_icon(state)
+
+    def notify(self, title: str, text: str) -> None:
+        self._apply_icon(self.state, info=(title, text))
+
+    def _message_loop(self) -> None:
+        if self.hwnd is None:
+            self._run_tray()
+            return
+        msg = _MSG()
+        while self.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            self.user32.TranslateMessage(ctypes.byref(msg))
+            self.user32.DispatchMessageW(ctypes.byref(msg))
+
+    def _window_proc(self, hwnd, msg, wparam, lparam):
+        try:
+            if msg == self.callback_message:
+                event = int(lparam) & 0xFFFF
+                if event in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+                    self.commands.put(("tray", "show"))
+                elif event == WM_RBUTTONUP:
+                    self._popup_menu(hwnd)
+                return 0
+            if msg == self.taskbar_created:
+                self._added = False
+                self._apply_icon(self.state, add=True)
+                return 0
+            if msg == WM_CLOSE:
+                self.user32.DestroyWindow(hwnd)
+                return 0
+            if msg == WM_DESTROY:
+                self.user32.PostQuitMessage(0)
+                return 0
+        except Exception:
+            pass
+        return self.user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _popup_menu(self, hwnd) -> None:
+        menu = self.user32.CreatePopupMenu()
+        self.user32.AppendMenuW(menu, MF_STRING | MF_DISABLED | MF_GRAYED, 0, "GPU Guard")
+        self.user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+        self.user32.AppendMenuW(menu, MF_STRING, 1, "Открыть окно")
+        self.user32.AppendMenuW(menu, MF_STRING, 2, "Возобновить охрану" if self.paused else "Приостановить охрану")
+        self.user32.AppendMenuW(menu, MF_STRING, 3, "Настройки…")
+        self.user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+        self.user32.AppendMenuW(menu, MF_STRING, 4, "Выход")
+        point = wt.POINT()
+        self.user32.GetCursorPos(ctypes.byref(point))
+        self.user32.SetForegroundWindow(hwnd)
+        command = self.user32.TrackPopupMenuEx(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD, point.x, point.y, hwnd, None)
+        self.user32.PostMessageW(hwnd, WM_NULL, 0, 0)
+        self.user32.DestroyMenu(menu)
+        if command:
+            self.commands.put(("tray", {1: "show", 2: "pause", 3: "settings", 4: "quit"}.get(int(command), "")))
+
+    def stop(self) -> None:
+        try:
+            if getattr(self, "_added", False):
+                self.shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(self.nid))
+                self._added = False
+            if self.hwnd:
+                self.user32.PostMessageW(self.hwnd, WM_CLOSE, 0, 0)
+            if self.hicon:
+                self.user32.DestroyIcon(self.hicon)
+                self.hicon = None
+        except Exception:
+            pass
+
+
+def fmt_mib(value) -> str:
+    try:
+        return f"{float(value):.1f}".replace(".", ",") + " МиБ"
+    except (TypeError, ValueError):
+        return "—"
+
+
+def parse_names(text: str) -> list[str]:
+    return sorted({part.strip().lower() for part in re.split(r"[,;\n]+", text) if part.strip()})
+
+
+def human_log(lines: list[str]) -> list[tuple[str, str, str]]:
+    """Turn technical daemon log lines into short human events (time, text, level)."""
+    out: list[tuple[str, str, str]] = []
+    for raw in lines:
+        m = re.match(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z?) (.*)$", raw)
+        if not m:
+            continue
+        stamp, body = m.groups()
+        try:
+            parsed = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            shown = parsed.astimezone().strftime("%H:%M:%S")
+        except ValueError:
+            shown = stamp[11:19]
+        text, level = "", "muted"
+        if body.startswith("[arbiter] HOLD detected "):
+            text, level = "GPU занята: " + body.removeprefix("[arbiter] HOLD detected ") + " — выгружаю модели", "amber"
+        elif body.startswith("[bridge] evicted "):
+            text, level = "DSH Whisper выгружен из видеопамяти", "amber"
+        elif body.startswith("[arbiter] RELEASE:"):
+            text, level = "Игровые приложения завершились — возвращаю модели", "green"
+        elif body.startswith("[bridge] restored availability"):
+            text, level = "DSH Whisper снова готов к работе", "green"
+        elif body.startswith("[evict] Jan ") and "method=tray-quit-graceful" in body:
+            text, level = "Jan/Qwen закрыт штатно и сохранил кэш", "muted"
+        elif body.startswith("[evict] Jan "):
+            text, level = "Jan/Qwen закрыт аварийно, чтобы игра получила VRAM", "amber"
+        elif body.startswith("[restore] Jan relaunched"):
+            text, level = "Jan перезапущен, Qwen возвращается", "green"
+        elif "auto-relaunch skipped" in body:
+            text, level = "Jan вернётся лениво при следующем запросе", "muted"
+        elif body.startswith("[lease] granted "):
+            cm = re.search(r"consumer=(\S+)", body)
+            text, level = f"GPU-воркер {cm.group(1) if cm else ''} получил аренду", "muted"
+        elif body.startswith("[lease] denied "):
+            text, level = "GPU-воркеру отказано: GPU удерживается", "amber"
+        elif body.startswith("[lease] released "):
+            text, level = "GPU-воркер освободил аренду", "muted"
+        elif body.startswith("[discover] AI runtime"):
+            am = re.search(r"adapter=(\S+)", body)
+            text, level = f"Найдена модель: {am.group(1) if am else 'ИИ-рантайм'}", "muted"
+        elif body.startswith("[arbiter] start version="):
+            vm = re.search(r"version=(\S+)", body)
+            text, level = f"Арбитр запущен · версия {vm.group(1) if vm else ''}", "green"
+        elif body.startswith("[arbiter] config updated:"):
+            if "enabled=False" in body:
+                text, level = "Охрана приостановлена", "amber"
+            elif "enabled=True" in body and "persisted=True" in body:
+                text, level = "Охрана возобновлена", "green"
+            elif "persisted=True" in body:
+                text, level = "Настройки сохранены", "green"
+            else:
+                text, level = "Настройки обновлены", "muted"
+        elif body.startswith("[arbiter] GPU application ") or body.startswith("[arbiter] port ") or body.startswith("[bridge] loading") or body.startswith("[bridge] unloaded") or body.startswith("[bridge] started detached"):
+            continue
+        elif "error" in body.lower() or "failed" in body.lower() or "force-" in body:
+            text, level = "Техническое замечание: " + body[:180], "red"
+        else:
+            continue
+        out.append((shown, text, level))
+    return out
+
+
+class GpuGuardApp:
+    def __init__(self, root: tk.Tk, tray: NativeTray | None, minimized: bool = False, initial_page: str = "overview", show_event: int | None = None):
+        self.root = root
+        self.tray = tray
+        self.show_event = show_event
+        self.queue: queue.Queue = tray.commands if tray else queue.Queue()
+        self.running = True
+        self.snapshot: dict | None = None
+        self.connected = False
+        self.last_snapshot_at = 0.0
+        self.action_pending = False
+        self.current_page = "overview"
+        self.settings_initialized = False
+        self.settings_dirty = False
+        self.toast_token = 0
+        self._last_log_sig = None
+        self.status_accent = SLATE
+        self._setup_window()
+        self._build_sidebar()
+        self._build_main()
+        self._show_page(initial_page if initial_page in self.pages else "overview")
+        self.poll_stop = threading.Event()
+        threading.Thread(target=self._poll_loop, name="GpuGuardUiPoll", daemon=True).start()
+        self.root.after(80, self._drain_queue)
+        self.root.after(500, self._clock_tick)
+        if self.show_event:
+            self.root.after(150, self._poll_show_event)
+        if minimized:
+            self.root.withdraw()
+
+    # ── window geometry ──
+    def _setup_window(self) -> None:
+        root = self.root
+        root.title("GPU Guard — AI-Memory")
+        root.configure(bg=BG)
+        root.protocol("WM_DELETE_WINDOW", self.hide_window)
+        root.minsize(1040, 700)
+        width, height = 1180, 790
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+        x, y = max(0, (sw - width) // 2), max(0, (sh - height) // 2 - 20)
+        root.geometry(f"{width}x{height}+{x}+{y}")
+        try:
+            root.iconbitmap(default=str(ASSETS / "tray-green.ico"))
+        except tk.TclError:
+            pass
+        root.option_add("*Font", (FONT, 10))
+        self.fonts = {
+            "brand": tkfont.Font(family=FONT, size=15, weight="bold"),
+            "h1": tkfont.Font(family=FONT, size=25, weight="bold"),
+            "h2": tkfont.Font(family=FONT, size=14, weight="bold"),
+            "nav": tkfont.Font(family=FONT, size=11, weight="bold"),
+            "body": tkfont.Font(family=FONT, size=10),
+            "small": tkfont.Font(family=FONT, size=9),
+            "metric": tkfont.Font(family=FONT, size=23, weight="bold"),
+            "button": tkfont.Font(family=FONT, size=10, weight="bold"),
+            "mono": tkfont.Font(family=FONT_MONO, size=9),
+        }
+
+    # ── sidebar ──
+    def _build_sidebar(self) -> None:
+        self.sidebar = tk.Frame(self.root, bg=SIDEBAR, width=228)
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.pack_propagate(False)
+        brand = tk.Frame(self.sidebar, bg=SIDEBAR)
+        brand.pack(fill="x", padx=22, pady=(24, 8))
+        self.brand_icon = tk.Canvas(brand, width=42, height=42, bg=SIDEBAR, highlightthickness=0)
+        self.brand_icon.pack(side="left")
+        self.brand_icon.create_oval(2, 2, 40, 40, fill=GREEN, outline="")
+        self.brand_icon.create_polygon(21, 8, 32, 12, 31, 23, 28, 29, 21, 33, 14, 29, 11, 23, 10, 12, fill="white", outline="")
+        self.brand_icon.create_rectangle(16, 15, 26, 25, fill=BG, outline="")
+        self.brand_icon.create_rectangle(18, 18, 24, 19, fill="white", outline="")
+        self.brand_icon.create_rectangle(18, 21, 22, 22, fill="white", outline="")
+        titles = tk.Frame(brand, bg=SIDEBAR)
+        titles.pack(side="left", padx=(10, 0))
+        tk.Label(titles, text="GPU Guard", font=self.fonts["brand"], fg=TEXT, bg=SIDEBAR).pack(anchor="w")
+        tk.Label(titles, text="AI-MEMORY", font=(FONT, 8, "bold"), fg=SUBTLE, bg=SIDEBAR).pack(anchor="w", pady=(1, 0))
+        tk.Frame(self.sidebar, bg=BORDER, height=1).pack(fill="x", padx=22, pady=(18, 16))
+        self.nav_items: dict[str, tk.Button] = {}
+        self.nav_bars: dict[str, tk.Frame] = {}
+        for key, label in [("overview", "Обзор"), ("models", "Модели и аренды"), ("journal", "Журнал"), ("settings", "Настройки")]:
+            row = tk.Frame(self.sidebar, bg=SIDEBAR)
+            row.pack(fill="x", padx=(0, 12), pady=2)
+            bar = tk.Frame(row, bg=SIDEBAR, width=3, height=38)
+            bar.pack(side="left", fill="y")
+            bar.pack_propagate(False)
+            btn = tk.Button(row, text=label, anchor="w", font=self.fonts["nav"], fg=MUTED, bg=SIDEBAR,
+                            activebackground=CARD, activeforeground=TEXT, relief="flat", bd=0, highlightthickness=0,
+                            padx=20, pady=9, cursor="hand2", command=lambda k=key: self._show_page(k))
+            btn.pack(side="left", fill="x", expand=True)
+            self.nav_items[key] = btn
+            self.nav_bars[key] = bar
+            btn.bind("<Enter>", lambda _e, k=key: self._hover_nav(k, True))
+            btn.bind("<Leave>", lambda _e, k=key: self._hover_nav(k, False))
+        footer = tk.Frame(self.sidebar, bg=SIDEBAR)
+        footer.pack(side="bottom", fill="x", padx=22, pady=22)
+        self.sidebar_dot = tk.Label(footer, text="●", font=(FONT, 11), fg=SLATE, bg=SIDEBAR)
+        self.sidebar_dot.pack(side="left")
+        footer_text = tk.Frame(footer, bg=SIDEBAR)
+        footer_text.pack(side="left", padx=(7, 0))
+        self.sidebar_state = tk.Label(footer_text, text="Подключение…", font=(FONT, 9, "bold"), fg=MUTED, bg=SIDEBAR)
+        self.sidebar_state.pack(anchor="w")
+        tk.Label(footer_text, text="Локальный арбитр", font=(FONT, 8), fg=SUBTLE, bg=SIDEBAR).pack(anchor="w")
+
+    def _hover_nav(self, key: str, entering: bool) -> None:
+        if key == self.current_page:
+            return
+        self.nav_items[key].configure(bg=CARD if entering else SIDEBAR, fg=TEXT if entering else MUTED)
+
+    def _show_page(self, key: str) -> None:
+        if key not in self.pages:
+            return
+        for name, frame in self.pages.items():
+            if name == key:
+                frame.pack(fill="both", expand=True)
+            else:
+                frame.pack_forget()
+            active = name == key
+            self.nav_items[name].configure(bg=CARD if active else SIDEBAR, fg=TEXT if active else MUTED)
+            self.nav_bars[name].configure(bg=self.status_accent if active else SIDEBAR)
+        self.current_page = key
+        self.page_title.configure(text={"overview": "Обзор", "models": "Модели и аренды", "journal": "Журнал событий", "settings": "Настройки"}[key])
+        self.page_subtitle.configure(text={
+            "overview": "Что сейчас происходит с видеопамятью",
+            "models": "Автообнаружение без ручного списка моделей",
+            "journal": "Что арбитр сделал и почему",
+            "settings": "Параметры сохраняются между перезапусками",
+        }[key])
+        if key == "journal":
+            self._refresh_journal(force=True)
+        if key == "settings" and not self.settings_dirty:
+            self._load_settings_from_snapshot()
+
+    # ── generic widgets ──
+    def _button(self, parent, text, command, primary=False, accent=GREEN):
+        bg = accent if primary else CARD_ALT
+        fg = BG if primary else TEXT
+        return tk.Button(parent, text=text, command=command, font=self.fonts["button"], bg=bg, fg=fg,
+                         activebackground=GREEN_DARK if primary else BORDER, activeforeground=TEXT if not primary else BG,
+                         relief="flat", bd=0, highlightthickness=0, padx=18, pady=10, cursor="hand2")
+
+    def _card(self, parent, **kwargs):
+        return tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1, **kwargs)
+
+    # ── main area ──
+    def _build_main(self) -> None:
+        self.main = tk.Frame(self.root, bg=BG)
+        self.main.pack(side="left", fill="both", expand=True)
+        top = tk.Frame(self.main, bg=BG)
+        top.pack(fill="x", padx=30, pady=(24, 14))
+        titles = tk.Frame(top, bg=BG)
+        titles.pack(side="left")
+        self.page_title = tk.Label(titles, text="Обзор", font=self.fonts["h1"], fg=TEXT, bg=BG)
+        self.page_title.pack(anchor="w")
+        self.page_subtitle = tk.Label(titles, text="", font=self.fonts["body"], fg=MUTED, bg=BG)
+        self.page_subtitle.pack(anchor="w", pady=(2, 0))
+        self.sync_label = tk.Label(top, text="Подключение…", font=self.fonts["small"], fg=MUTED, bg=BG)
+        self.sync_label.pack(side="right", anchor="ne", pady=(8, 0))
+        self.content = tk.Frame(self.main, bg=BG)
+        self.content.pack(fill="both", expand=True, padx=30, pady=(0, 24))
+        self.pages: dict[str, tk.Frame] = {}
+        for key in ("overview", "models", "journal", "settings"):
+            self.pages[key] = tk.Frame(self.content, bg=BG)
+        self._build_overview(self.pages["overview"])
+        self._build_models(self.pages["models"])
+        self._build_journal(self.pages["journal"])
+        self._build_settings(self.pages["settings"])
+        self.toast_label = tk.Label(self.root, text="", font=self.fonts["button"], bg=CARD_ALT, fg=TEXT, padx=18, pady=10)
+
+    def _build_overview(self, page: tk.Frame) -> None:
+        hero = self._card(page)
+        hero.pack(fill="x")
+        self.hero = hero
+        inner = tk.Frame(hero, bg=CARD)
+        inner.pack(fill="x", padx=24, pady=22)
+        self.hero_dot = tk.Label(inner, text="●", font=(FONT, 34), fg=GREEN, bg=CARD)
+        self.hero_dot.pack(side="left", padx=(0, 16))
+        texts = tk.Frame(inner, bg=CARD)
+        texts.pack(side="left", fill="x", expand=True)
+        self.hero_title = tk.Label(texts, text="Подключение к арбитру…", font=(FONT, 21, "bold"), fg=TEXT, bg=CARD)
+        self.hero_title.pack(anchor="w")
+        self.hero_subtitle = tk.Label(texts, text="Проверяю локальный API", font=self.fonts["body"], fg=MUTED, bg=CARD, justify="left", wraplength=700)
+        self.hero_subtitle.pack(anchor="w", pady=(5, 0))
+        self.hero_badge = tk.Label(inner, text="ПОДКЛЮЧЕНИЕ", font=(FONT, 8, "bold"), fg=MUTED, bg=CARD_ALT, padx=12, pady=6)
+        self.hero_badge.pack(side="right", anchor="n")
+        metrics = tk.Frame(page, bg=BG)
+        metrics.pack(fill="x", pady=14)
+        metrics.grid_columnconfigure(0, weight=1, uniform="m")
+        metrics.grid_columnconfigure(1, weight=1, uniform="m")
+        metrics.grid_columnconfigure(2, weight=1, uniform="m")
+        self.metric_values, self.metric_foot = {}, {}
+        for col, (key, label, foot) in enumerate([
+            ("vram", "ЗАНЯТО ПРОЦЕССАМИ", "выделенная VRAM"),
+            ("models", "ИИ-МОДЕЛЕЙ В GPU", "найдено автоматически"),
+            ("leases", "АКТИВНЫХ АРЕНД", "короткоживущие воркеры"),
+        ]):
+            card = self._card(metrics)
+            card.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 7, 0 if col == 2 else 7))
+            tk.Label(card, text=label, font=(FONT, 8, "bold"), fg=SUBTLE, bg=CARD).pack(anchor="w", padx=18, pady=(16, 0))
+            value = tk.Label(card, text="—", font=self.fonts["metric"], fg=TEXT, bg=CARD)
+            value.pack(anchor="w", padx=18, pady=(2, 0))
+            foot_label = tk.Label(card, text=foot, font=self.fonts["small"], fg=MUTED, bg=CARD)
+            foot_label.pack(anchor="w", padx=18, pady=(0, 15))
+            self.metric_values[key] = value
+            self.metric_foot[key] = foot_label
+        actions = tk.Frame(page, bg=BG)
+        actions.pack(fill="x", pady=(0, 14))
+        self.pause_button = self._button(actions, "Приостановить охрану", self.toggle_guard, primary=False)
+        self.pause_button.pack(side="left")
+        self._button(actions, "Настройки", lambda: self._show_page("settings")).pack(side="left", padx=(10, 0))
+        self._button(actions, "Открыть журнал", lambda: self._show_page("journal")).pack(side="left", padx=(10, 0))
+        self.overview_note = tk.Label(actions, text="", font=self.fonts["small"], fg=SUBTLE, bg=BG)
+        self.overview_note.pack(side="right", pady=8)
+        watched = self._card(page)
+        watched.pack(fill="both", expand=True)
+        head = tk.Frame(watched, bg=CARD)
+        head.pack(fill="x", padx=20, pady=(15, 5))
+        tk.Label(head, text="Сейчас под наблюдением", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(side="left")
+        self.watch_count = tk.Label(head, text="", font=self.fonts["small"], fg=MUTED, bg=CARD)
+        self.watch_count.pack(side="right")
+        self.watched_body = tk.Frame(watched, bg=CARD)
+        self.watched_body.pack(fill="both", expand=True, padx=20, pady=(2, 14))
+
+    def _build_models(self, page: tk.Frame) -> None:
+        card = self._card(page)
+        card.pack(fill="x")
+        head = tk.Frame(card, bg=CARD)
+        head.pack(fill="x", padx=22, pady=(17, 0))
+        tk.Label(head, text="Сейчас в видеопамяти", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(side="left")
+        self.models_count = tk.Label(head, text="", font=self.fonts["small"], fg=MUTED, bg=CARD)
+        self.models_count.pack(side="right")
+        self.models_body = tk.Frame(card, bg=CARD)
+        self.models_body.pack(fill="x", padx=22, pady=(8, 16))
+        providers = self._card(page)
+        providers.pack(fill="x", pady=14)
+        tk.Label(providers, text="Под управлением интеграций", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(anchor="w", padx=22, pady=(17, 4))
+        self.providers_body = tk.Frame(providers, bg=CARD)
+        self.providers_body.pack(fill="x", padx=22, pady=(4, 16))
+        leases = self._card(page)
+        leases.pack(fill="both", expand=True)
+        tk.Label(leases, text="Аренды GPU для коротких задач", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(anchor="w", padx=22, pady=(17, 4))
+        self.leases_body = tk.Frame(leases, bg=CARD)
+        self.leases_body.pack(fill="both", expand=True, padx=22, pady=(4, 16))
+
+    def _build_journal(self, page: tk.Frame) -> None:
+        card = self._card(page)
+        card.pack(fill="both", expand=True)
+        head = tk.Frame(card, bg=CARD)
+        head.pack(fill="x", padx=20, pady=(15, 8))
+        tk.Label(head, text="Последние события", font=self.fonts["h2"], fg=TEXT, bg=CARD).pack(side="left")
+        tk.Label(head, text="новые снизу", font=self.fonts["small"], fg=SUBTLE, bg=CARD).pack(side="right")
+        wrap = tk.Frame(card, bg=CARD)
+        wrap.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+        self.journal_text = tk.Text(wrap, bg=CARD, fg=TEXT, relief="flat", bd=0, highlightthickness=0, wrap="word",
+                                    font=self.fonts["body"], padx=8, pady=6, spacing1=4, spacing3=5, cursor="arrow")
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("Guard.Vertical.TScrollbar", background="#334155", troughcolor=CARD, bordercolor=CARD,
+                        darkcolor="#334155", lightcolor="#334155", arrowcolor=MUTED, relief="flat", gripcount=0)
+        scroll = ttk.Scrollbar(wrap, command=self.journal_text.yview, orient="vertical", style="Guard.Vertical.TScrollbar")
+        self.journal_text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.journal_text.pack(side="left", fill="both", expand=True)
+        self.journal_text.tag_configure("time", foreground=SUBTLE, font=self.fonts["mono"])
+        self.journal_text.tag_configure("muted", foreground=MUTED)
+        self.journal_text.tag_configure("green", foreground=GREEN)
+        self.journal_text.tag_configure("amber", foreground=AMBER)
+        self.journal_text.tag_configure("red", foreground=RED)
+
+    def _build_settings(self, page: tk.Frame) -> None:
+        card = self._card(page)
+        card.pack(fill="both", expand=True)
+        body = tk.Frame(card, bg=CARD)
+        body.pack(fill="both", expand=True, padx=24, pady=18)
+        body.grid_columnconfigure(1, weight=1)
+        self.var_enabled = tk.BooleanVar(value=True)
+        self.var_dry = tk.BooleanVar(value=False)
+        self.var_threshold = tk.StringVar(value="384")
+        self.var_delay = tk.StringVar(value="5")
+        self.var_watch = tk.StringVar(value="")
+        self.var_exclude = tk.StringVar(value="")
+
+        def check(row, text, desc, variable):
+            cb = tk.Checkbutton(body, text=text, variable=variable, font=self.fonts["body"], fg=TEXT, bg=CARD,
+                                activebackground=CARD, activeforeground=TEXT, selectcolor=BG, highlightthickness=0,
+                                bd=0, anchor="w", padx=0, pady=4, cursor="hand2", command=lambda: setattr(self, "settings_dirty", True))
+            cb.grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 0))
+            tk.Label(body, text=desc, font=self.fonts["small"], fg=MUTED, bg=CARD).grid(row=row + 1, column=0, columnspan=2, sticky="w", padx=(24, 0), pady=(0, 10))
+
+        check(0, "Охрана видеопамяти включена", "Снимай галочку только если хочешь временно разрешить моделям занимать GPU.", self.var_enabled)
+        check(2, "Режим наблюдения (dry run)", "Арбитр увидит игры и покажет их в журнале, но не будет выгружать модели.", self.var_dry)
+
+        def field(row, label, desc, variable, width=14):
+            tk.Label(body, text=label, font=self.fonts["body"], fg=TEXT, bg=CARD).grid(row=row, column=0, sticky="w", pady=(2, 0))
+            entry = tk.Entry(body, textvariable=variable, width=width, font=self.fonts["body"], bg=CARD_ALT, fg=TEXT,
+                             insertbackground=TEXT, relief="flat", bd=0, highlightthickness=1, highlightbackground=BORDER,
+                             highlightcolor=GREEN, justify="left")
+            entry.grid(row=row, column=1, sticky="w", padx=(20, 0), pady=(2, 0), ipady=6)
+            tk.Label(body, text=desc, font=self.fonts["small"], fg=MUTED, bg=CARD).grid(row=row + 1, column=0, columnspan=2, sticky="w", pady=(1, 8))
+            entry.bind("<KeyRelease>", lambda _e: setattr(self, "settings_dirty", True))
+            return entry
+
+        field(4, "Порог памяти процесса, МиБ", "Новое приложение считается игрой, если заняло столько выделенной VRAM. По умолчанию 384.", self.var_threshold)
+        field(6, "Пауза перед возвратом, секунд", "Сколько подождать после выхода игры, прежде чем вернуть модели. По умолчанию 5.", self.var_delay)
+        field(8, "Дополнительные игры, EXE", "Через запятую. Например: MyGame.exe, launcher*.exe. Они выгружают модели сразу.", self.var_watch, width=66)
+        field(10, "Исключения, EXE", "Через запятую. Эти программы никогда не считаются игрой: Moonlight.exe, obs64.exe.", self.var_exclude, width=66)
+        actions = tk.Frame(body, bg=CARD)
+        actions.grid(row=12, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self.save_button = self._button(actions, "Сохранить настройки", self.save_settings, primary=True)
+        self.save_button.pack(side="left")
+        self._button(actions, "Вернуть значения", self._reset_settings).pack(side="left", padx=(10, 0))
+        self.settings_status = tk.Label(actions, text="", font=self.fonts["small"], fg=MUTED, bg=CARD)
+        self.settings_status.pack(side="left", padx=(14, 0))
+        tk.Label(body, text="Настройки сохраняются в settings.json и переживают перезапуск арбитра. Интервал опроса монитора применяется после перезапуска задачи.",
+                 font=self.fonts["small"], fg=SUBTLE, bg=CARD, wraplength=760, justify="left").grid(row=13, column=0, columnspan=2, sticky="w", pady=(18, 0))
+
+    # ── data / polling ──
+    def _poll_loop(self) -> None:
+        while not self.poll_stop.is_set():
+            snap = guard.get_status(timeout=1.2, autostart=False)
+            self.queue.put(("snapshot", snap))
+            self.poll_stop.wait(0.8)
+
+    def _drain_queue(self) -> None:
+        if not self.running:
+            return
+        try:
+            while True:
+                item = self.queue.get_nowait()
+                kind = item[0]
+                if kind == "snapshot":
+                    self._apply_snapshot(item[1])
+                elif kind == "tray":
+                    self._handle_tray(item[1])
+                elif kind == "action":
+                    _, code, data, message = item
+                    self.action_pending = False
+                    self.save_button.configure(state="normal")
+                    self.pause_button.configure(state="normal")
+                    if code == 200:
+                        self.toast(message, "green")
+                        self.settings_status.configure(text=message, fg=GREEN)
+                        if message.startswith("Настройки"):
+                            self.settings_dirty = False
+                    else:
+                        error = (data.get("error") or data.get("raw") or f"HTTP {code}") if isinstance(data, dict) else str(data)
+                        self.toast(f"Не получилось: {error}", "red")
+                        self.settings_status.configure(text="Не удалось сохранить", fg=RED)
+                elif kind == "action_error":
+                    self.action_pending = False
+                    self.save_button.configure(state="normal")
+                    self.pause_button.configure(state="normal")
+                    self.toast("Арбитр не ответил: " + str(item[1])[:120], "red")
+        except queue.Empty:
+            pass
+        if self.running:
+            self.root.after(80, self._drain_queue)
+
+    def _clock_tick(self) -> None:
+        if not self.running:
+            return
+        if self.connected:
+            self.sync_label.configure(text="Обновлено " + datetime.now().strftime("%H:%M:%S"))
+        self.root.after(1000, self._clock_tick)
+
+    def _handle_tray(self, command: str) -> None:
+        if command == "show":
+            self.show_window()
+        elif command == "pause":
+            self.toggle_guard()
+        elif command == "settings":
+            self.show_window()
+            self._show_page("settings")
+        elif command == "quit":
+            self.quit_app()
+
+    def show_window(self) -> None:
+        self.root.deiconify()
+        self.root.lift()
+        try:
+            self.root.focus_force()
+        except tk.TclError:
+            pass
+
+    def _poll_show_event(self) -> None:
+        """A second launch signals this event: bring the existing window back."""
+        if not self.running or not self.show_event:
+            return
+        try:
+            if ctypes.windll.kernel32.WaitForSingleObject(ctypes.c_void_p(self.show_event), 0) == 0:
+                self.show_window()
+        except Exception:
+            pass
+        self.root.after(180, self._poll_show_event)
+
+    def hide_window(self) -> None:
+        self.root.withdraw()
+        if self.tray:
+            self.tray.notify("GPU Guard продолжает работать", "Арбитр остаётся в трее. Кликни по значку, чтобы открыть окно.")
+
+    def quit_app(self) -> None:
+        if not self.running:
+            return
+        self.running = False
+        self.poll_stop.set()
+        if self.tray:
+            self.tray.stop()
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
+
+    def toast(self, message: str, kind: str = "info") -> None:
+        self.toast_token += 1
+        token = self.toast_token
+        palette = {"green": (GREEN_DARK, "#ECFDF5"), "red": (RED_DARK, "#FEF2F2"), "info": (CARD_ALT, TEXT)}
+        bg, fg = palette.get(kind, palette["info"])
+        self.toast_label.configure(text=message[:130], bg=bg, fg=fg)
+        self.toast_label.place(relx=0.985, rely=0.975, anchor="se")
+        self.toast_label.lift()
+        self.root.after(3600, lambda: self.toast_label.place_forget() if self.toast_token == token else None)
+
+    def _post_config(self, payload: dict, message: str) -> None:
+        if self.action_pending:
+            return
+        self.action_pending = True
+        self.pause_button.configure(state="disabled")
+        self.save_button.configure(state="disabled")
+
+        def work():
+            try:
+                code, data = guard._request("POST", "/v1/config", payload, timeout=4.0)
+                self.queue.put(("action", code, data, message))
+            except Exception as exc:
+                self.queue.put(("action_error", str(exc)))
+        threading.Thread(target=work, name="GpuGuardUiAction", daemon=True).start()
+
+    def toggle_guard(self) -> None:
+        if not self.snapshot or self.action_pending:
+            return
+        enabled = bool((self.snapshot.get("config") or {}).get("enabled", True))
+        self._post_config({"persist": True, "enabled": not enabled}, "Охрана возобновлена" if not enabled else "Охрана приостановлена")
+
+    # ── settings form ──
+    def _load_settings_from_snapshot(self) -> None:
+        if not self.snapshot:
+            return
+        cfg = self.snapshot.get("config") or {}
+        persisted = self.snapshot.get("persistedConfig") or {}
+        self.var_enabled.set(bool(cfg.get("enabled", True)))
+        self.var_dry.set(bool(cfg.get("dryRun", False)))
+        self.var_threshold.set(str(int(round(float(cfg.get("minProcessMemoryMiB", 384))))))
+        self.var_delay.set(str(round(float(cfg.get("releaseDelayMs", 5000)) / 1000, 3)).rstrip("0").rstrip("."))
+        self.var_watch.set(", ".join(persisted.get("watchNames", cfg.get("watchNames", []))))
+        self.var_exclude.set(", ".join(persisted.get("excludeNames", [])))
+        self.settings_dirty = False
+        self.settings_initialized = True
+        self.settings_status.configure(text="")
+
+    def _reset_settings(self) -> None:
+        self._load_settings_from_snapshot()
+        self.settings_status.configure(text="Значения возвращены к текущим настройкам арбитра", fg=MUTED)
+
+    def save_settings(self) -> None:
+        if self.action_pending:
+            return
+        try:
+            threshold = float(self.var_threshold.get().strip().replace(",", "."))
+            if not (32 <= threshold <= 131072):
+                raise ValueError("Порог должен быть от 32 до 131072 МиБ")
+            delay = float(self.var_delay.get().strip().replace(",", "."))
+            if not (0 <= delay <= 300):
+                raise ValueError("Пауза должна быть от 0 до 300 секунд")
+            threshold = int(round(threshold))
+            delay_ms = int(round(delay * 1000))
+        except ValueError:
+            text = "Введите число в поля порога и паузы"
+            self.settings_status.configure(text=text, fg=RED)
+            self.toast(text, "red")
+            return
+        payload = {
+            "persist": True,
+            "enabled": bool(self.var_enabled.get()),
+            "dryRun": bool(self.var_dry.get()),
+            "minProcessMemoryMiB": threshold,
+            "releaseDelayMs": delay_ms,
+            "watchNames": parse_names(self.var_watch.get()),
+            "excludeNames": parse_names(self.var_exclude.get()),
+        }
+        self._post_config(payload, "Настройки сохранены")
+
+    # ── rendering ──
+    @staticmethod
+    def _clear(frame: tk.Frame) -> None:
+        for child in frame.winfo_children():
+            child.destroy()
+
+    def _apply_snapshot(self, snap: dict | None) -> None:
+        if snap is None:
+            self.connected = False
+            self.status_accent = RED
+            self.sidebar_dot.configure(fg=RED)
+            self.sidebar_state.configure(text="Нет связи")
+            self.sync_label.configure(text="Арбитр не отвечает · пробую снова")
+            self.hero_dot.configure(fg=RED)
+            self.hero_title.configure(text="Арбитр недоступен")
+            self.hero_subtitle.configure(text="Проверь задачу AI-Memory-GpuGuard. Окно продолжит попытки подключения автоматически.")
+            self.hero_badge.configure(text="НЕТ СВЯЗИ", fg=RED)
+            self.overview_note.configure(text="")
+            self._paint_nav_accent()
+            if self.tray:
+                self.tray.set_state("red", "GPU Guard — арбитр недоступен", paused=False)
+            return
+        self.connected = True
+        self.last_snapshot_at = time.monotonic()
+        self.snapshot = snap
+        cfg = snap.get("config") or {}
+        enabled = bool(cfg.get("enabled", True))
+        dry = bool(cfg.get("dryRun", False))
+        held = bool(snap.get("held", False))
+        monitor = snap.get("monitor", "unknown")
+        reason = (snap.get("reason") or {}).get("text") or ""
+        models = snap.get("discoveredModels") or []
+        leases = snap.get("leases") or []
+        tracked = snap.get("tracked") or []
+        version = snap.get("version", "")
+        accent, badge, tray_state, tray_tip = GREEN, "", "green", ""
+        if not enabled:
+            title, subtitle, accent, badge, tray_state = "Охрана приостановлена", "Модели сейчас не выгружаются. Нажми «Возобновить охрану», когда будешь готов.", SLATE, "ПАУЗА", "slate"
+            tray_tip = "GPU Guard — охрана приостановлена"
+        elif monitor != "running":
+            if monitor in ("starting", "restarting"):
+                title, subtitle, accent, badge, tray_state = "Арбитр запускается…", "Монитор GPU скоро начнёт наблюдение.", BLUE, "ЗАПУСК", "slate"
+            else:
+                title, subtitle, accent, badge, tray_state = "Монитор GPU недоступен", "Проверь журнал и задачу AI-Memory-GpuGuard. Новые GPU-модели не запускаются, пока монитор не восстановится.", RED, "ВНИМАНИЕ", "red"
+            tray_tip = f"GPU Guard — {title.lower()}"
+        elif held:
+            title, subtitle, accent, badge, tray_state = "GPU удерживается приложением", f"Сейчас: {reason}. Модели выгружены, новые GPU-модели ждут освобождения видеокарты.", AMBER, "УДЕРЖАНИЕ", "amber"
+            if snap.get("evictionInProgress"):
+                subtitle = f"Сейчас: {reason}. Освобождаю видеопамять…"
+            tray_tip = f"GPU Guard — GPU занята: {reason}"[:127]
+        elif dry:
+            title, subtitle, accent, badge, tray_state = "Режим наблюдения", "Арбитр замечает GPU-приложения и пишет их в журнал, но никого не выгружает.", BLUE, "DRY RUN", "green"
+            tray_tip = "GPU Guard — режим наблюдения"
+        else:
+            title, subtitle, accent, badge = "Видеопамять свободна", "Всё спокойно. Запускай игру — арбитр сам освободит VRAM, а после выхода вернёт модели.", GREEN, "ЗАЩИТА АКТИВНА"
+            tray_tip = f"GPU Guard — свободна · моделей: {len(models)} · аренд: {len(leases)}"
+        self.status_accent = accent
+        self.hero_dot.configure(fg=accent)
+        self.hero_title.configure(text=title)
+        self.hero_subtitle.configure(text=subtitle)
+        self.hero_badge.configure(text=badge, fg=accent)
+        self.hero.configure(highlightbackground=accent)
+        self.sidebar_dot.configure(fg=accent)
+        self.sidebar_state.configure(text="Подключено")
+        self.brand_icon.itemconfigure(1, fill=accent)
+        self.sync_label.configure(text=f"Арбитр {version} · обновлено {datetime.now().strftime('%H:%M:%S')}")
+        self.pause_button.configure(text="Приостановить охрану" if enabled else "Возобновить охрану", state="disabled" if self.action_pending else "normal")
+        self.overview_note.configure(text="Настройки сохраняются на диск" if enabled else "Охрана не выгружает модели")
+        self._paint_nav_accent()
+        if self.tray:
+            self.tray.set_state(tray_state, tray_tip, paused=not enabled)
+        dedicated = snap.get("gpuDedicatedMiB")
+        self.metric_values["vram"].configure(text=fmt_mib(dedicated) if dedicated is not None else "—")
+        self.metric_values["models"].configure(text=str(len(models)))
+        self.metric_values["leases"].configure(text=str(len(leases)))
+        self.metric_foot["models"].configure(text="выгружены" if held and not models else "найдено автоматически")
+        self.metric_foot["leases"].configure(text="воркеры с допуском" if leases else "новых запусков нет")
+        self._render_watched(tracked, held)
+        self._render_models(snap)
+        if self.current_page == "journal":
+            self._refresh_journal()
+        if not self.settings_initialized and not self.settings_dirty:
+            self._load_settings_from_snapshot()
+
+    def _paint_nav_accent(self) -> None:
+        for key, bar in self.nav_bars.items():
+            bar.configure(bg=self.status_accent if key == self.current_page else SIDEBAR)
+
+    def _render_watched(self, tracked: list[dict], held: bool) -> None:
+        self._clear(self.watched_body)
+        self.watch_count.configure(text=f"{len(tracked)} прил." if tracked else "чисто")
+        if not tracked:
+            tk.Label(self.watched_body, text="Посторонних GPU-приложений нет — видеокарта в твоём распоряжении.", font=self.fonts["body"], fg=MUTED, bg=CARD).pack(anchor="w", pady=12)
+            return
+        for item in tracked:
+            row = tk.Frame(self.watched_body, bg=CARD_ALT)
+            row.pack(fill="x", pady=4)
+            color = AMBER if held else GREEN
+            tk.Label(row, text="●", font=(FONT, 12), fg=color, bg=CARD_ALT).pack(side="left", padx=(12, 8), pady=9)
+            tk.Label(row, text=str(item.get("name", "приложение")), font=(FONT, 10, "bold"), fg=TEXT, bg=CARD_ALT).pack(side="left")
+            tk.Label(row, text=f"PID {item.get('pid', '—')}", font=self.fonts["mono"], fg=SUBTLE, bg=CARD_ALT).pack(side="left", padx=(12, 0))
+            tk.Label(row, text=fmt_mib(item.get("dedicatedMiB", 0)), font=(FONT, 10, "bold"), fg=color, bg=CARD_ALT).pack(side="right", padx=14)
+
+    def _render_models(self, snap: dict) -> None:
+        self._clear(self.models_body)
+        models = snap.get("discoveredModels") or []
+        self.models_count.configure(text=f"{len(models)} найдено")
+        if not models:
+            held = bool(snap.get("held"))
+            text = "Модели выгружены из видеопамяти — она свободна для игры." if held else "Активных GPU-моделей сейчас нет."
+            tk.Label(self.models_body, text=text, font=self.fonts["body"], fg=MUTED, bg=CARD).pack(anchor="w", pady=9)
+        for m in models:
+            row = tk.Frame(self.models_body, bg=CARD_ALT)
+            row.pack(fill="x", pady=4)
+            tk.Label(row, text="●", font=(FONT, 12), fg=GREEN, bg=CARD_ALT).pack(side="left", padx=(12, 8), pady=9)
+            tk.Label(row, text=str(m.get("label") or m.get("name") or "ИИ-модель"), font=(FONT, 10, "bold"), fg=TEXT, bg=CARD_ALT).pack(side="left")
+            tk.Label(row, text=str(m.get("adapter", "")), font=self.fonts["small"], fg=BLUE, bg=CARD_ALT).pack(side="left", padx=(10, 0))
+            tk.Label(row, text=f"PID {m.get('pid', '—')}", font=self.fonts["mono"], fg=SUBTLE, bg=CARD_ALT).pack(side="left", padx=(12, 0))
+            tk.Label(row, text=fmt_mib(m.get("dedicatedMiB", 0)), font=(FONT, 10, "bold"), fg=GREEN, bg=CARD_ALT).pack(side="right", padx=14)
+        self._clear(self.providers_body)
+        providers = snap.get("providers") or []
+        if not providers:
+            tk.Label(self.providers_body, text="Интеграции пока не зарегистрировали свои модели. Автономное обнаружение работает и без них.", font=self.fonts["body"], fg=MUTED, bg=CARD).pack(anchor="w", pady=9)
+        for p in providers:
+            row = tk.Frame(self.providers_body, bg=CARD_ALT)
+            row.pack(fill="x", pady=4)
+            evicted = bool(p.get("evicted"))
+            ready = bool(p.get("workerReady"))
+            color = AMBER if evicted else (GREEN if ready else MUTED)
+            state = "выгружена из VRAM" if evicted else ("готова к работе" if ready else "ожидает")
+            title = "DSH Whisper large-v3-turbo" if "whisper" in str(p.get("id", "")) else str(p.get("id", "Модель"))
+            tk.Label(row, text="●", font=(FONT, 12), fg=color, bg=CARD_ALT).pack(side="left", padx=(12, 8), pady=9)
+            tk.Label(row, text=title, font=(FONT, 10, "bold"), fg=TEXT, bg=CARD_ALT).pack(side="left")
+            tk.Label(row, text=str(p.get("id", "")), font=self.fonts["mono"], fg=SUBTLE, bg=CARD_ALT).pack(side="left", padx=(12, 0))
+            if p.get("error"):
+                tk.Label(row, text=str(p["error"])[:80], font=self.fonts["small"], fg=RED, bg=CARD_ALT).pack(side="left", padx=(10, 0))
+            tk.Label(row, text=state, font=(FONT, 10, "bold"), fg=color, bg=CARD_ALT).pack(side="right", padx=14)
+        self._clear(self.leases_body)
+        leases = snap.get("leases") or []
+        if not leases:
+            tk.Label(self.leases_body, text="Активных аренд нет. Когда бот или ночной разбор запустит GPU-Whisper, он появится здесь.", font=self.fonts["body"], fg=MUTED, bg=CARD).pack(anchor="w", pady=9)
+        for lease in leases:
+            row = tk.Frame(self.leases_body, bg=CARD_ALT)
+            row.pack(fill="x", pady=4)
+            tk.Label(row, text="●", font=(FONT, 12), fg=BLUE, bg=CARD_ALT).pack(side="left", padx=(12, 8), pady=9)
+            tk.Label(row, text=str(lease.get("consumer", "воркер")), font=(FONT, 10, "bold"), fg=TEXT, bg=CARD_ALT).pack(side="left")
+            tk.Label(row, text=f"PID {lease.get('pid') or '—'}", font=self.fonts["mono"], fg=SUBTLE, bg=CARD_ALT).pack(side="left", padx=(12, 0))
+            tk.Label(row, text=str(lease.get("kind", "")), font=self.fonts["small"], fg=BLUE, bg=CARD_ALT).pack(side="left", padx=(10, 0))
+            tk.Label(row, text=fmt_mib(lease.get("estimatedMiB", 0)), font=(FONT, 10, "bold"), fg=BLUE, bg=CARD_ALT).pack(side="right", padx=14)
+
+    def _refresh_journal(self, force: bool = False) -> None:
+        log_path = guard.runtime_dir() / "gpu-guard.log"
+        try:
+            st = log_path.stat()
+            sig = (st.st_size, st.st_mtime_ns)
+            if not force and sig == self._last_log_sig:
+                return
+            self._last_log_sig = sig
+            with log_path.open("r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()[-320:]
+        except OSError:
+            lines = []
+        events = human_log([line.rstrip("\n") for line in lines])[-90:]
+        self.journal_text.configure(state="normal")
+        self.journal_text.delete("1.0", "end")
+        if not events:
+            self.journal_text.insert("end", "Событий пока нет. Здесь появятся удержания GPU, возврат моделей и действия из окна.", "muted")
+        for shown, text, level in events:
+            self.journal_text.insert("end", shown + "   ", "time")
+            self.journal_text.insert("end", text + "\n", level)
+        self.journal_text.configure(state="disabled")
+        self.journal_text.see("end")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="GPU Guard desktop dashboard and tray")
+    parser.add_argument("--runtime-dir", default="")
+    parser.add_argument("--minimized", action="store_true", help="start in notification area without opening the window")
+    parser.add_argument("--page", choices=("overview", "models", "journal", "settings"), default="overview", help="initial window page")
+    args = parser.parse_args()
+    if args.runtime_dir:
+        os.environ["GPU_GUARD_RUNTIME_DIR"] = str(Path(args.runtime_dir).expanduser())
+    if os.name == "nt":
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+    mutex_handle = None
+    show_event = None
+    if os.name == "nt":
+        # One tray/window per runtime directory. A second manual launch wakes
+        # the existing window through a named event and exits quietly.
+        key = hashlib.sha1(os.path.normcase(str(guard.runtime_dir().resolve())).encode("utf-8")).hexdigest()[:16]
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.LPCWSTR]
+        k32.CreateMutexW.restype = wt.HANDLE
+        k32.CreateEventW.argtypes = [ctypes.c_void_p, wt.BOOL, wt.BOOL, wt.LPCWSTR]
+        k32.CreateEventW.restype = wt.HANDLE
+        k32.OpenEventW.argtypes = [wt.DWORD, wt.BOOL, wt.LPCWSTR]
+        k32.OpenEventW.restype = wt.HANDLE
+        k32.SetEvent.argtypes = [wt.HANDLE]
+        k32.SetEvent.restype = wt.BOOL
+        event_name = f"Local\\GpuGuardUiShow_{key}"
+        ctypes.set_last_error(0)
+        mutex_handle = k32.CreateMutexW(None, False, f"Local\\GpuGuardUiMutex_{key}")
+        if mutex_handle and ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            handle = k32.OpenEventW(0x0002, False, event_name)  # EVENT_MODIFY_STATE
+            if handle:
+                k32.SetEvent(handle)
+            return 0
+        show_event = k32.CreateEventW(None, False, False, event_name) or None
+    root = tk.Tk()
+    commands: queue.Queue = queue.Queue()
+    tray = None
+    try:
+        tray = NativeTray(commands)
+    except Exception:
+        tray = None
+    app = GpuGuardApp(root, tray, minimized=args.minimized, initial_page=args.page, show_event=show_event)
+    try:
+        root.mainloop()
+    finally:
+        app.running = False
+        app.poll_stop.set()
+        if tray:
+            tray.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
